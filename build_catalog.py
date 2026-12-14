@@ -1237,6 +1237,68 @@ PAGE = r"""<!DOCTYPE html>
     .builder { grid-template-columns: 1fr; }
     .deckpanel { position: static; max-height: none; }
   }
+  /* ---- layout fixes that also matter on phones ---- */
+  .builder > div { min-width: 0; }
+  .controls-inner > * { min-width: 0; }
+  select { max-width: 100%; }
+  #deckPicker { width: 100%; }
+  .modes { overflow-x: auto; scrollbar-width: none; }
+  .modes::-webkit-scrollbar { display: none; }
+  .mode { white-space: nowrap; flex: 0 0 auto; }
+  .filters-btn { display: none; }
+  #blistWrap summary { cursor: pointer; color: var(--text-dim); font-size: .85rem; padding: .35rem 0; }
+  #blistWrap summary:hover { color: var(--text); }
+  #bbar { display: none; }
+
+  @media (max-width: 640px) {
+    html { scroll-padding-top: 4rem; }
+    header { padding: 1rem .9rem 0; }
+    h1 { font-size: 1.75rem; }
+    .tally { font-size: .82rem; margin-top: .2rem; }
+    .asof { font-size: .7rem; margin-bottom: .6rem; }
+    .modes { gap: 1.15rem; }
+    .mode { font-size: .95rem; padding-bottom: .55rem; }
+    .controls { padding: .55rem .9rem; }
+    .controls-inner { gap: .45rem; }
+    input[type=search], input[type=text], select { font-size: 16px; padding: .42rem .55rem; }  /* 16px stops iPhone zooming in */
+    input[type=search] { flex: 1 1 8rem; min-width: 0; }
+    .filters-btn { display: inline-block; }
+    .controls .fx { display: none; }
+    .controls.open .fx { display: flex; }
+    .controls.open select.fx { display: block; flex: 1 1 45%; }
+    .controls.open .spacer.fx { display: none; }
+    .pips { flex-wrap: wrap; }
+    .pip { width: 2.1rem; height: 2.1rem; }
+    main { padding: 1rem .9rem 6rem; }
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem .7rem; }
+    .grid.small, .builder .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem .5rem; }
+    .card .nm-top { font-size: .8rem; margin-bottom: .3rem; }
+    .meta { font-size: .72rem; }
+    .qty { top: -.45rem; right: -.35rem; font-size: .7rem; }
+    .deck-head h2 { font-size: 1.25rem; }
+    .deck-info { font-size: .8rem; }
+    .reason { font-size: .66rem; }
+    /* deck builder: the deck panel shows on the Deck grid tab; on Add cards a bar at the bottom */
+    body[data-mode="builder"]:not(.deck-tab) .deckpanel { display: none; }
+    body.deck-tab .builder { display: flex; flex-direction: column; align-items: stretch; }
+    body[data-mode="builder"]:not(.deck-tab) #bbar {
+      display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; gap: .5rem; align-items: center;
+      padding: .6rem .9rem calc(.6rem + env(safe-area-inset-bottom)); background: rgba(16,20,24,.96);
+      border-top: 1px solid var(--ink-line); backdrop-filter: blur(8px); }
+    #bbarN { flex: 1 1 auto; font-size: .9rem; }
+    .cmdr-box img { max-width: 120px; }
+    .stack { flex-basis: 100px; width: 100px; }
+    .sc + .sc { margin-top: -112px; }
+    .stack-h { font-size: .78rem; }
+    .deck-actions .btn { flex: 1 1 auto; }
+    .bk-spread { padding: .5rem; }
+    .bk-page { padding: 0 .2rem; }
+    .bk-grid { gap: .3rem; }
+    .bk-decks { font-size: .6rem; }
+    .pr-chart svg { height: 100px; }
+    .pr-chart .big { font-size: 1.3rem; }
+    .pr-chart .chg { display: block; margin: .2rem 0 0; }
+  }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
 
@@ -1334,17 +1396,18 @@ PAGE = r"""<!DOCTYPE html>
 <div class="controls" id="collectionControls">
   <div class="controls-inner">
     <input type="search" id="q" placeholder='Search words, e.g. enchantment token, "draw a card", t:aura o:flying' autocomplete="off">
-    <div class="pips" id="pips"></div>
-    <select id="ctype"><option value="">Any type</option></select>
-    <select id="rarity"><option value="">Any rarity</option></select>
-    <select id="format">
+    <button class="btn filters-btn" type="button">Filters</button>
+    <div class="pips fx" id="pips"></div>
+    <select id="ctype" class="fx"><option value="">Any type</option></select>
+    <select id="rarity" class="fx"><option value="">Any rarity</option></select>
+    <select id="format" class="fx">
       <option value="">Any format</option>
       <option value="std">Standard legal</option>
       <option value="mod">Modern legal</option>
     </select>
-    <select id="set"><option value="">Any set</option></select>
-    <select id="phys"><option value="">Any physical section</option></select>
-    <select id="sort">
+    <select id="set" class="fx"><option value="">Any set</option></select>
+    <select id="phys" class="fx"><option value="">Any physical section</option></select>
+    <select id="sort" class="fx">
       <option value="color">Sort: colour, then name</option>
       <option value="name">Sort: name</option>
       <option value="mv">Sort: mana value, low to high</option>
@@ -1353,8 +1416,8 @@ PAGE = r"""<!DOCTYPE html>
       <option value="qty">Sort: most copies</option>
       <option value="set">Sort: set</option>
     </select>
-    <div class="spacer"></div>
-    <button class="reset" id="reset" type="button">Clear filters</button>
+    <div class="spacer fx"></div>
+    <button class="reset fx" id="reset" type="button">Clear filters</button>
   </div>
 </div>
 
@@ -1381,12 +1444,13 @@ PAGE = r"""<!DOCTYPE html>
       <option value="90">Past 90 days</option>
       <option value="0">Since tracking began</option>
     </select>
-    <select id="prSort" title="Rank by">
+    <button class="btn filters-btn" type="button">Filters</button>
+    <select id="prSort" class="fx" title="Rank by">
       <option value="pct">Rank by % change</option>
       <option value="usd">Rank by $ change per card</option>
       <option value="val">Rank by $ change &times; your copies</option>
     </select>
-    <select id="prMin" title="Only cards worth at least">
+    <select id="prMin" class="fx" title="Only cards worth at least">
       <option value="0.5">Cards worth $0.50+</option>
       <option value="1" selected>Cards worth $1+</option>
       <option value="5">Cards worth $5+</option>
@@ -1406,11 +1470,12 @@ PAGE = r"""<!DOCTYPE html>
     </select>
     <button class="btn primary" id="bcmdrBtn" type="button" hidden>Choose commander</button>
     <input type="search" id="bq" placeholder='Search to add cards, e.g. enchantment token' autocomplete="off">
-    <div class="pips" id="bpips"></div>
-    <select id="btype"><option value="">Any type</option></select>
-    <select id="brarity"><option value="">Any rarity</option></select>
-    <div class="spacer"></div>
-    <button class="reset" id="breset" type="button">Clear filters</button>
+    <button class="btn filters-btn" type="button">Filters</button>
+    <div class="pips fx" id="bpips"></div>
+    <select id="btype" class="fx"><option value="">Any type</option></select>
+    <select id="brarity" class="fx"><option value="">Any rarity</option></select>
+    <div class="spacer fx"></div>
+    <button class="reset fx" id="breset" type="button">Clear filters</button>
   </div>
 </div>
 
@@ -1457,7 +1522,10 @@ PAGE = r"""<!DOCTYPE html>
         <div class="count" id="bcount">0 cards</div>
         <div class="mix" id="bmix"></div>
         <button class="btn danger" id="removeBad" type="button" hidden></button>
-        <div id="bdecklist"></div>
+        <details id="blistWrap">
+          <summary id="blistSum">Card list</summary>
+          <div id="bdecklist"></div>
+        </details>
         <div id="bbasics"></div>
         <div class="deck-actions">
           <button class="btn primary" id="suggestBtn" type="button">Suggest cards</button>
@@ -1494,6 +1562,11 @@ PAGE = r"""<!DOCTYPE html>
 
 </main>
 
+<div id="bbar" hidden>
+  <span id="bbarN">0 cards</span>
+  <button class="btn" type="button" id="bbarSuggest">Suggest</button>
+  <button class="btn primary" type="button" id="bbarDeck">Deck &rarr;</button>
+</div>
 <img id="hoverCard" alt="" hidden>
 <dialog id="detail">
   <button class="close" id="closeDetail" aria-label="Close">&times;</button>
@@ -1519,6 +1592,7 @@ function esc(s) {
 /* ============================== mode switching ============================== */
 const modeButtons = [...document.querySelectorAll('.mode')];
 function setMode(mode) {
+  document.body.dataset.mode = mode;
   modeButtons.forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   el('collectionControls').hidden = mode !== 'collection';
   el('decksControls').hidden = mode !== 'decks';
@@ -1536,6 +1610,14 @@ function setMode(mode) {
   if (mode === 'prices' && !pricesBuilt) initPrices();
 }
 modeButtons.forEach(b => b.onclick = () => setMode(b.dataset.mode));
+
+/* phones: filters fold away behind a "Filters" button */
+document.querySelectorAll('.filters-btn').forEach(b => b.onclick = () => {
+  const box = b.closest('.controls');
+  box.classList.toggle('open');
+  b.classList.toggle('primary', box.classList.contains('open'));
+});
+const canHover = window.matchMedia('(hover: hover)').matches;
 
 /* ============================== shared card figure ============================== */
 // cards in the Chocobo Binder get a gold border in the Collection tab
@@ -2125,6 +2207,9 @@ function initBuilder() {
   el('removeBad').onclick = removeNotAllowed;
   el('tabAdd').onclick = () => setDeckTab(false);
   el('tabDeck').onclick = () => setDeckTab(true);
+  el('bbarDeck').onclick = () => { setDeckTab(true); window.scrollTo({ top: 0 }); };
+  el('bbarSuggest').onclick = () => el('suggestBtn').click();
+  el('blistWrap').ontoggle = () => renderDeckPanel();
   el('saveDeck').onclick = saveCurrentDeck;
   el('exportDeck').onclick = exportCurrentDeck;
   el('shareDeck').onclick = shareCurrentDeck;
@@ -2137,6 +2222,7 @@ function initBuilder() {
 
 function setDeckTab(on) {
   deckTab = on;
+  document.body.classList.toggle('deck-tab', on);
   if (on) pickingCmdr = false;
   el('tabAdd').classList.toggle('active', !on);
   el('tabDeck').classList.toggle('active', on);
@@ -2285,6 +2371,7 @@ function changeQty(name, delta) {
 
 /* ---- card preview while hovering the deck list ---- */
 function showHover(c, e) {
+  if (!canHover) return;            // phones: a tap opens or removes the card instead
   const src = c && (c.i || c.th);
   const img = el('hoverCard');
   if (!src) { img.hidden = true; return; }
@@ -2381,10 +2468,12 @@ function renderSuggest() {
 
 function renderDeckPanel() {
   const list = el('bdecklist');
+  el('blistSum').textContent = `Card list (${Object.keys(currentDeck).filter(n => !isBasic(n)).length}) \u2014 ${el('blistWrap').open ? 'hide' : 'show'}`;
   const names = Object.keys(currentDeck).filter(n => !isBasic(n));
   const basicsN = Object.keys(currentDeck).filter(isBasic);
   const total = Object.values(currentDeck).reduce((s, q) => s + q, 0) + (commander && deckFmt === 'cmd' ? 1 : 0);
   el('tabDeckN').textContent = total ? `(${total})` : '';
+  el('bbarN').textContent = `${total}${deckFmt === 'cmd' ? '/100' : ''} card${total === 1 ? '' : 's'}`;
   markInDeck();
   if (deckTab) renderDeckGrid();
   const goal = deckFmt === 'cmd' ? ' of 100' : (deckFmt ? ' (60 minimum)' : '');
