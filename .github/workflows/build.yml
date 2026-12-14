@@ -16,6 +16,7 @@ on:
       - catalog_background.jpg
       - changes.py
       - want_alerts.py
+      - add_wants.py
       - .github/workflows/build.yml
   schedule:
     - cron: "37 15 * * *"   # daily, after Scryfall's morning data refresh

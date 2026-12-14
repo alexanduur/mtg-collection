@@ -20,6 +20,9 @@ website's Want list tab. Set / number are optional (blank = cheapest paper print
 Foil = "Y" to track the foil price; Added = the date it went on the list. When a card's price
 reaches its target, the daily build opens a GitHub issue ("Price alert: ...") so the owner gets
 a notification. When the owner gets a wanted card, remove its row and add the card to Collection.
+The website's "Do I own this?" checker can add cards too: it opens an issue titled "Want list: add ..."
+and the "Want list from issue" workflow (add_wants.py) adds the lines, rebuilds and closes it. Only
+issues opened by the repo owner are acted on. Pull before editing - the list may have changed.
 
 ## What's new
 `changes.py` builds the What's new tab from the commit history of `mtg_collection.xlsx`, so the

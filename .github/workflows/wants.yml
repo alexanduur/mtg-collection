@@ -1,0 +1,66 @@
+# "Add ticked to want list" on the website opens a GitHub issue titled "Want list: add ...".
+# This adds those cards to the Want List sheet, rebuilds the site and closes the issue.
+# Only issues opened by the repo owner are acted on, so nobody else can change the list.
+
+name: Want list from issue
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: want-list
+  cancel-in-progress: false
+
+jobs:
+  add:
+    if: startsWith(github.event.issue.title, 'Want list:') && github.event.issue.user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install --quiet openpyxl
+
+      - name: Add the cards to the Want List sheet
+        id: add
+        env:
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          printf '%s' "$BODY" > /tmp/issue_body.txt
+          set +e
+          python add_wants.py /tmp/issue_body.txt > /tmp/summary.txt
+          code=$?
+          set -e
+          cat /tmp/summary.txt
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Save and rebuild the site
+        if: steps.add.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "${{ github.repository_owner }}"
+          git config user.email "${{ github.repository_owner }}@users.noreply.github.com"
+          git add mtg_collection.xlsx
+          git commit --quiet -F /tmp/want_commit_msg.txt
+          git push --quiet
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+      - name: Reply and close the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          msg="$(cat /tmp/summary.txt 2>/dev/null || echo 'Something went wrong; the run log says why.')"
+          if [ "${{ steps.add.outputs.code }}" = "0" ]; then msg="$msg The website updates in a couple of minutes."; fi
+          gh issue comment "${{ github.event.issue.number }}" --repo "$GITHUB_REPOSITORY" --body "$msg"
+          gh issue close "${{ github.event.issue.number }}" --repo "$GITHUB_REPOSITORY"

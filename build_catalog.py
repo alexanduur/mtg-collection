@@ -223,6 +223,8 @@ def build_index(cache_path, ref=None):
     and every non-digital printing per name (for matching a deck row's set).
     If a ReferenceBuilder is passed, it sees every card in the same pass."""
     by_key, by_name, by_name_all = {}, {}, {}
+    digital_names = set()          # names seen on a digital-only (Arena / MTGO) printing
+    real_names = set()             # names of actual cards (not tokens, emblems, art cards...)
     total = 0
     for card in iter_cards(cache_path):
         if card.get("lang") not in (None, "en"):
@@ -232,7 +234,11 @@ def build_index(cache_path, ref=None):
         s = slim(card)
         total += 1
         by_key.setdefault((s["set"], s["num"]), s)
+        if card.get("layout") not in NOT_CARDS:
+            real_names.add(s["name"])
         if s["digital"]:
+            if card.get("layout") not in NOT_CARDS:
+                digital_names.add(s["name"])
             continue
         by_name_all.setdefault(s["name"], []).append(s)
         prev = by_name.get(s["name"])
@@ -249,8 +255,33 @@ def build_index(cache_path, ref=None):
         lst.sort(key=lambda s: (0 if s["img_small"] else 1,
                                 _to_float(s["usd"], 9999.0)))
 
+    build_index.digital_names = digital_names
+    build_index.real_names = real_names
     print(f"  indexed {total:,} printings")
     return by_key, by_name, by_name_all
+
+
+NOT_CARDS = {"token", "double_faced_token", "emblem", "art_series", "vanguard", "scheme", "planar", "augment", "host"}
+CARD_INDEX = "cardindex.json"
+
+
+def write_card_index(path, by_name):
+    """cardindex.json for the "Do I own this?" checker: every card name with its cheapest paper
+    price, so cards you don't own can be priced, plus the names that only exist digitally
+    (Arena / MTGO), which the checker sets aside. {"p": {name: [cents or null, SET, num]}, "d": [names]}"""
+    paper = {}
+    for name, c in by_name.items():
+        if name not in getattr(build_index, "real_names", (name,)):
+            continue
+        try:
+            cents = int(round(float(c.get("usd")) * 100))
+        except (TypeError, ValueError):
+            cents = None
+        paper[name] = [cents, c.get("set") or "", c.get("num") or ""]
+    digital = sorted(n for n in getattr(build_index, "digital_names", ()) if n not in paper)
+    data = json.dumps({"p": paper, "d": digital}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    _atomic_write(path, data)
+    print(f"  {CARD_INDEX}: {len(paper):,} paper cards, {len(digital):,} digital-only ({len(data) / 1e6:.1f} MB)")
 
 
 BASIC_NAMES = ("Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes")
@@ -1391,6 +1422,23 @@ PAGE = r"""<!DOCTYPE html>
   .loc b { color: var(--gold); font-weight: 400; }
   .loc div { margin: .1rem 0; }
 
+  /* ---- do I own this? ---- */
+  #ckIn { width: 100%; background: var(--ink-raised); border: 1px solid var(--ink-line); color: var(--text); border-radius: 3px;
+          padding: .6rem .7rem; font: .9rem/1.45 ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+  .ck-sum { margin: 1.2rem 0 .4rem; font-size: 1rem; }
+  .ck-h { font-size: 1rem; font-weight: 400; margin: 1.5rem 0 .3rem; padding-bottom: .3rem; border-bottom: 1px solid var(--ink-line); }
+  .ck-h span { color: var(--text-dim); font-size: .82rem; margin-left: .3rem; }
+  .ck-row { display: grid; grid-template-columns: auto 46px 1fr auto; gap: .65rem; align-items: center; padding: .45rem 0;
+            border-bottom: 1px solid var(--ink-line); }
+  .ck-row.nobox { grid-template-columns: 46px 1fr auto; }
+  .ck-row img, .ck-row .pr-ph { width: 46px; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%; object-fit: cover; display: block; background: var(--ink-raised); cursor: pointer; }
+  .ck-row input[type=checkbox] { width: 1.15rem; height: 1.15rem; accent-color: var(--gold); }
+  .ck-tg { display: block; margin-left: auto; width: 5.2rem; background: var(--ink); border: 1px solid var(--ink-line); color: var(--text); border-radius: 3px; padding: .25rem .35rem; font-size: .85rem; margin-top: .25rem; }
+  .ck-loc { color: var(--gold); font-size: .76rem; }
+  .ck-list { color: var(--text-dim); font-size: .88rem; }
+  .ck-bar { display: flex; flex-wrap: wrap; gap: .4rem; margin: .7rem 0 .2rem; }
+  @media (max-width: 640px) { #ckIn { font-size: 16px; } }
+
   /* ---- Chocobo binder ---- */
   .bk-spread { display: grid; grid-template-columns: 1fr 1fr; position: relative; margin: 0 0 1.5rem;
                padding: .9rem; background: #12171d; border: 1px solid var(--ink-line); border-radius: 8px; }
@@ -1454,6 +1502,7 @@ PAGE = r"""<!DOCTYPE html>
   <p class="asof">Card data, images and prices from Scryfall &middot; built __ASOF__</p>
   <nav class="modes">
     <button class="mode active" data-mode="collection" type="button">Collection</button>
+    <button class="mode" data-mode="check" type="button">Do I own this?</button>
     <button class="mode" data-mode="decks" type="button">My decks</button>
     <button class="mode" data-mode="builder" type="button">Build a deck</button>
     <button class="mode" data-mode="binder" type="button">Chocobo Binder</button>
@@ -1623,6 +1672,20 @@ PAGE = r"""<!DOCTYPE html>
     <div id="prBody"></div>
   </section>
 
+  <section id="view-check" hidden>
+    <div class="deck-head">
+      <h2>Do I own this?</h2>
+      <p>Paste a decklist from Arena, Moxfield, Archidekt or anywhere (one card per line, like <i>4 Lightning Bolt</i>).
+         You'll see what you own and where it is, and what's missing with prices. Arena-only cards and basic lands are set aside.</p>
+    </div>
+    <textarea id="ckIn" rows="9" placeholder="Deck&#10;1 Sol Ring (CMM) 464&#10;4 Llanowar Elves&#10;..."></textarea>
+    <div class="deck-actions">
+      <button class="btn primary" id="ckGo" type="button">Check</button>
+      <button class="btn" id="ckClear" type="button">Clear</button>
+    </div>
+    <div id="ckOut"></div>
+  </section>
+
   <section id="view-wants" hidden>
     <div class="deck-head">
       <h2>Want list</h2>
@@ -1691,6 +1754,7 @@ function setMode(mode) {
   el('pricesControls').hidden = mode !== 'prices';
   el('view-prices').hidden = mode !== 'prices';
   el('view-wants').hidden = mode !== 'wants';
+  el('view-check').hidden = mode !== 'check';
   el('view-news').hidden = mode !== 'news';
   el('view-collection').hidden = mode !== 'collection';
   el('view-decks').hidden = mode !== 'decks';
@@ -1701,6 +1765,7 @@ function setMode(mode) {
   if (mode === 'binder' && !binderBuilt) initBinder();
   if (mode === 'prices' && !pricesBuilt) initPrices();
   if (mode === 'wants' && !wantsBuilt) initWants();
+  if (mode === 'check' && !checkBuilt) initCheck();
   if (mode === 'news' && !newsBuilt) initNews();
 }
 modeButtons.forEach(b => b.onclick = () => setMode(b.dataset.mode));
@@ -2959,6 +3024,191 @@ function renderPrices() {
   body.append(cols);
 }
 
+/* ============================== do I own this? ============================== */
+let checkBuilt = false, CARD_INDEX = null;
+const REPO = (() => { const m = SITE_URL.match(/^https:\/\/([^.]+)\.github\.io\/([^/]+)/); return m ? m[1] + '/' + m[2] : ''; })();
+const lc = x => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const frontLc = x => lc(String(x || '').split(' // ')[0]);
+function initCheck() {
+  checkBuilt = true;
+  el('ckGo').onclick = runCheck;
+  el('ckClear').onclick = () => { el('ckIn').value = ''; el('ckOut').innerHTML = ''; el('ckIn').focus(); };
+}
+function loadCardIndex() {
+  if (CARD_INDEX) return Promise.resolve(CARD_INDEX);
+  return fetch('cardindex.json').then(r => r.ok ? r.json() : null).catch(() => null).then(j => {
+    const idx = { byName: new Map(), digital: new Set(), ok: !!j };
+    if (j) {
+      Object.entries(j.p).forEach(([n, v]) => {
+        idx.byName.set(lc(n), { n, cents: v[0], s: v[1], cn: v[2] });
+        if (n.includes(' // ')) { const f = frontLc(n); if (!idx.byName.has(f)) idx.byName.set(f, { n, cents: v[0], s: v[1], cn: v[2] }); }
+      });
+      (j.d || []).forEach(n => { idx.digital.add(lc(n)); if (n.includes(' // ')) idx.digital.add(frontLc(n)); });
+    }
+    return (CARD_INDEX = idx);
+  });
+}
+function parseList(text) {
+  const SKIP = /^(deck|main ?deck|mainboard|sideboard|side ?board|commander|companion|maybeboard|considering|about|name\b.*|tokens?)\s*:?\s*$/i;
+  const out = new Map();
+  let inSide = false;
+  String(text || '').split(/\r?\n/).forEach(raw => {
+    let line = raw.trim();
+    if (!line || line.startsWith('//') || /^#/.test(line)) return;
+    if (/^side ?board\s*:?$/i.test(line)) inSide = true;
+    if (SKIP.test(line)) return;
+    line = line.replace(/^SB:\s*/i, '').replace(/\s+\*[A-Z]+\*.*$/, '').replace(/\s+#.*$/, '').replace(/\s+\^.*$/, '');
+    const m = line.match(/^(\d+)\s*x?\s+(.+)$/i);
+    let qty = 1, rest = line;
+    if (m) { qty = parseInt(m[1], 10); rest = m[2]; }
+    // "(SET) 123" or "[SET] 123" printing info
+    let set = '', num = '';
+    const pm = rest.match(/^(.*?)\s+[([]([A-Za-z0-9]{2,6})[)\]]\s*([\w★\-]+)?\s*$/);
+    if (pm) { rest = pm[1]; set = pm[2].toUpperCase(); num = pm[3] || ''; }
+    const name = rest.replace(/\s+\/\/\/\s+/g, ' // ').trim();   // Arena writes split cards with ///
+    if (!name) return;
+    const key = lc(name);
+    const e = out.get(key) || { name, qty: 0, set, num };
+    e.qty += qty;
+    out.set(key, e);
+  });
+  return [...out.values()];
+}
+function ownedInfo(name) {
+  const f = frontLc(name);
+  const rows = CARDS.filter(x => frontLc(x.n) === f);
+  if (!rows.length) return null;
+  const parts = [];
+  if (BINDER && BINDER.pages) BINDER.pages.forEach(pg => pg.s.forEach((i, k) => {
+    if (i >= 0 && frontLc(BINDER.cards[i].n) === f) parts.push(`binder p${pg.pg} #${k + 1}`);
+  }));
+  DECKS.forEach(d => {
+    if ([...(d.main || []), ...(d.side || [])].some(x => frontLc(x.n) === f)) parts.push(d.sheet);
+  });
+  const secs = [...new Set(rows.flatMap(x => x.ph || []))].map(x => SECTION_NAME[x] || x);
+  if (secs.length) parts.push('box: ' + secs.join(', '));
+  return { card: rows[0], q: rows.reduce((s, x) => s + x.q, 0), where: parts.join(' \u00b7 ') };
+}
+const scryImg = n => 'https://api.scryfall.com/cards/named?format=image&version=small&exact=' + encodeURIComponent(n);
+async function runCheck() {
+  const items = parseList(el('ckIn').value);
+  const out = el('ckOut');
+  if (!items.length) { out.innerHTML = '<div class="empty-deck">Paste a list first, one card per line.</div>'; return; }
+  out.innerHTML = '<div class="empty-deck">Checking&hellip;</div>';
+  const idx = await loadCardIndex();
+  const have = [], short = [], missing = [], arena = [], basics = [], unknown = [];
+  items.forEach(it => {
+    const k = lc(it.name), f = frontLc(it.name);
+    if (isBasic(it.name.replace(/ \/\/ .*/, ''))) { basics.push(it); return; }
+    const own = ownedInfo(it.name);
+    const known = idx.byName.get(k) || idx.byName.get(f);
+    if (own) {
+      const row = { it, own, known };
+      (own.q >= it.qty ? have : short).push(row);
+      return;
+    }
+    if (/^A-/.test(it.name) || (!known && (idx.digital.has(k) || idx.digital.has(f)))) { arena.push(it); return; }
+    if (!known && idx.ok) { unknown.push(it); return; }
+    missing.push({ it, known: known || { n: it.name, cents: null } });
+  });
+  const need = r => r.it.qty - (r.own ? r.own.q : 0);
+  const priceOf = r => (r.known && r.known.cents != null ? r.known.cents / 100 : null);
+  const buyRows = [...short, ...missing];
+  const cost = buyRows.reduce((s, r) => s + (priceOf(r) || 0) * need(r), 0);
+  const total = items.filter(it => !basics.includes(it) && !arena.includes(it)).reduce((s, it) => s + it.qty, 0);
+  const ownedCopies = have.reduce((s, r) => s + r.it.qty, 0) + short.reduce((s, r) => s + r.own.q, 0);
+
+  out.innerHTML = '';
+  const sum = document.createElement('p'); sum.className = 'ck-sum';
+  sum.innerHTML = `You own <b>${ownedCopies}</b> of <b>${total}</b> cards.`
+    + (buyRows.length ? ` Missing <b>${buyRows.reduce((s, r) => s + need(r), 0)}</b>, about <b>${money(cost)}</b> at the cheapest printings.` : ' You have everything!')
+    + (!idx.ok ? ' <span class="pr-sub">(Prices and Arena-only checks work on the website, not on the copy on your PC.)</span>' : '');
+  out.append(sum);
+
+  const section = (title, note, rows, render) => {
+    if (!rows.length) return null;
+    const h = document.createElement('h3'); h.className = 'ck-h';
+    h.innerHTML = `${esc(title)} <span>(${rows.length})${note ? ' ' + esc(note) : ''}</span>`;
+    out.append(h);
+    const box = document.createElement('div');
+    rows.forEach(r => box.append(render(r)));
+    out.append(box);
+    return box;
+  };
+  const thumb = (n, c) => {
+    const src = c && (c.th || c.i) ? (c.th || c.i) : scryImg(n);
+    const img = document.createElement('img'); img.loading = 'lazy'; img.alt = ''; img.src = src;
+    img.onerror = () => { const ph = document.createElement('span'); ph.className = 'pr-ph'; img.replaceWith(ph); };
+    if (c) img.onclick = () => openDetail(c);
+    return img;
+  };
+
+  if (buyRows.length) {
+    const h = document.createElement('h3'); h.className = 'ck-h';
+    h.innerHTML = `To get <span>(${buyRows.length}) tick the ones to add to your want list; a target price is optional</span>`;
+    out.append(h);
+    const box = document.createElement('div');
+    buyRows.forEach(r => {
+      const row = document.createElement('div'); row.className = 'ck-row';
+      const p = priceOf(r), n = need(r);
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.dataset.name = r.known && r.known.n ? r.known.n : r.it.name;
+      row.append(cb, thumb(cb.dataset.name, r.own ? r.own.card : null));
+      const mid = document.createElement('div');
+      mid.innerHTML = `<div class="pr-nm">${esc(cb.dataset.name)}</div>
+        <div class="pr-sub">${r.own ? `have ${r.own.q} of ${r.it.qty} &middot; need ${n} more` : `need ${n}`}${r.own && r.own.where ? ' &middot; <span class="ck-loc">' + esc(r.own.where) + '</span>' : ''}</div>`;
+      const right = document.createElement('div'); right.className = 'pr-num';
+      right.innerHTML = p != null ? `${money(p)}${n > 1 ? `<small>${money(p * n)} for ${n}</small>` : ''}` : '<small>no price</small>';
+      const tg = document.createElement('input'); tg.type = 'text'; tg.inputMode = 'decimal'; tg.className = 'ck-tg'; tg.placeholder = 'target $';
+      cb.tg = tg;
+      right.append(tg);
+      row.append(mid, right);
+      box.append(row);
+    });
+    out.append(box);
+    const bar = document.createElement('div'); bar.className = 'ck-bar';
+    bar.innerHTML = `<button class="btn primary" type="button">Add ticked to want list</button><button class="btn" type="button">Copy missing list</button>`;
+    const [addBtn, copyBtn] = bar.querySelectorAll('button');
+    const ticked = () => [...box.querySelectorAll('input[type=checkbox]')].filter(x => x.checked);
+    addBtn.onclick = () => {
+      const t = ticked();
+      if (!t.length) { alert('Tick at least one card.'); return; }
+      const lines = t.map(x => { const v = parseFloat(String(x.tg.value).replace(/[^0-9.]/g, '')); return '- ' + x.dataset.name + (v > 0 ? ' @ $' + v.toFixed(2) : ''); });
+      const body = 'Add these to my want list:\n\n' + lines.join('\n')
+        + '\n\n(You can edit or delete lines before submitting. Add a target price with " @ $12" after a card name.)\n';
+      const url = `https://github.com/${REPO}/issues/new?labels=&title=${encodeURIComponent('Want list: add ' + t.length + ' card' + (t.length === 1 ? '' : 's'))}&body=${encodeURIComponent(body)}`;
+      window.open(url, '_blank');
+    };
+    copyBtn.onclick = async () => {
+      const text = buyRows.map(r => `${need(r)} ${r.known && r.known.n ? r.known.n : r.it.name}`).join('\n');
+      try { await navigator.clipboard.writeText(text); copyBtn.textContent = 'Copied'; } catch (e) { prompt('Copy this list:', text); }
+    };
+    out.append(bar);
+    const note = document.createElement('p'); note.className = 'pr-sub';
+    note.textContent = 'Add to want list opens GitHub with the cards filled in. Tap Submit (signed in as you) and they\u2019re added to your Want List within a couple of minutes.';
+    out.append(note);
+  }
+  section('You own', 'and where they are', have, r => {
+    const row = document.createElement('div'); row.className = 'ck-row nobox';
+    row.append(thumb(r.own.card.n, r.own.card));
+    const mid = document.createElement('div');
+    mid.innerHTML = `<div class="pr-nm">${esc(r.own.card.n)}</div><div class="pr-sub">need ${r.it.qty}, own ${r.own.q}${r.own.where ? ' &middot; <span class="ck-loc">' + esc(r.own.where) + '</span>' : ''}</div>`;
+    const right = document.createElement('div'); right.className = 'pr-num';
+    right.innerHTML = r.own.card.p ? money(r.own.card.p) : '';
+    row.append(mid, right);
+    return row;
+  });
+  const simple = (title, note, list, fmt) => {
+    if (!list.length) return;
+    const h = document.createElement('h3'); h.className = 'ck-h';
+    h.innerHTML = `${esc(title)} <span>(${list.length})${note ? ' ' + esc(note) : ''}</span>`;
+    const p = document.createElement('p'); p.className = 'ck-list'; p.textContent = list.map(fmt).join(', ');
+    out.append(h, p);
+  };
+  simple('Arena-only, skipped', 'no paper version exists', arena, it => it.name);
+  simple('Basic lands, skipped', '', basics, it => `${it.qty} ${it.name}`);
+  simple("Didn't recognise", 'check the spelling', unknown, it => it.name);
+}
+
 /* ============================== want list ============================== */
 let wantsBuilt = false;
 async function initWants() {
@@ -3449,6 +3699,7 @@ def main():
         _atomic_write(os.path.join(os.path.dirname(os.path.abspath(args.price_history)), "wants.json"),
                       json.dumps([{k: w.get(k) for k in ("n", "s", "cn", "p", "tg", "fo", "key")} for w in wants],
                                  separators=(",", ":")).encode("utf-8"))
+    write_card_index(os.path.join(os.path.dirname(os.path.abspath(args.out)), CARD_INDEX), by_name)
     write_app_files(os.path.dirname(os.path.abspath(args.out)),
                     datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
 
