@@ -17,7 +17,8 @@ https://alexanduur.github.io/mtg-collection/ . The repo is PUBLIC.
 ## Want List
 The "Want List" sheet (Card | Set | Collector # | Foil | Target price | Notes | Added) feeds the
 website's Want list tab. Set / number are optional (blank = cheapest paper printing is tracked);
-Foil = "Y" to track the foil price; Added = the date it went on the list. When a card's price
+Foil = "Y" to track the foil price; Added = the date it went on the list. A card can have several
+rows, one per printing the owner would buy, each with its own target. When a card's price
 reaches its target, the daily build opens a GitHub issue ("Price alert: ...") so the owner gets
 a notification. When the owner gets a wanted card, remove its row and add the card to Collection.
 The website's "Do I own this?" checker can add cards too: it opens an issue titled "Want list: add ..."

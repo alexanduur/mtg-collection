@@ -6,7 +6,8 @@ Adds cards to the Want List sheet of mtg_collection.xlsx from the text of a
 Lines look like:   - Card Name
                    - Card Name @ $12.50
                    - 2 Card Name [FIN 345] foil @ $8
-Cards already on the list are skipped (a new target price updates the old one).
+The same card can be on the list several times, once per printing. A line for a printing
+that's already on the list is skipped (a new target price updates the old one).
 
 Usage: python add_wants.py ISSUE_BODY_FILE   (prints a short summary for the issue comment)
 """
@@ -54,23 +55,29 @@ def main():
     ws = wb[SHEET]
     header = [str(c.value or "").strip() for c in ws[1]]
     col = {h: i + 1 for i, h in enumerate(header)}
+    def key_of(name, set_, num, foil):
+        return (str(name).strip().lower(), str(set_ or "").strip().upper(), str(num or "").strip().lower(),
+                "Y" if str(foil or "").strip().lower() in ("y", "yes", "true", "1", "foil") else "")
+
     existing = {}
     for r in range(2, ws.max_row + 1):
         n = ws.cell(r, col["Card"]).value
         if n:
-            existing[str(n).strip().lower()] = r
+            existing[key_of(n, ws.cell(r, col["Set"]).value, ws.cell(r, col["Collector #"]).value,
+                            ws.cell(r, col["Foil"]).value)] = r
 
     today = datetime.now(timezone.utc).date()
     added, updated, skipped = [], [], []
     for w in wanted:
-        key = w["name"].lower()
+        key = key_of(w["name"], w["set"], w["num"], w["foil"])
+        label = w["name"] + (f" [{w['set']} {w['num']}]" if w["set"] else "") + (" foil" if w["foil"] else "")
         if key in existing:
             r = existing[key]
             if w["target"] is not None:
                 ws.cell(r, col["Target price"]).value = w["target"]
-                updated.append(f"{w['name']} (target now ${w['target']:.2f})")
+                updated.append(f"{label} (target now ${w['target']:.2f})")
             else:
-                skipped.append(w["name"])
+                skipped.append(label)
             continue
         row = [None] * len(header)
         row[col["Card"] - 1] = w["name"]
@@ -84,13 +91,13 @@ def main():
         ws.cell(r, col["Target price"]).number_format = '"$"#,##0.00'
         ws.cell(r, col["Added"]).number_format = "yyyy-mm-dd"
         existing[key] = r
-        added.append(w["name"] + (f" (target ${w['target']:.2f})" if w["target"] is not None else ""))
+        added.append(label + (f" (target ${w['target']:.2f})" if w["target"] is not None else ""))
 
     if added or updated:
         wb.save(XLSX)
     lines = []
     if added:
-        lines.append(f"Added {len(added)} card{'s' if len(added) != 1 else ''} to your want list: " + ", ".join(added) + ".")
+        lines.append(f"Added {len(added)} to your want list: " + ", ".join(added) + ".")
     if updated:
         lines.append("Updated: " + ", ".join(updated) + ".")
     if skipped:
@@ -98,7 +105,8 @@ def main():
     print(" ".join(lines))
     with open("/tmp/want_commit_msg.txt", "w", encoding="utf-8") as fh:
         n = len(added)
-        fh.write(f"Add {n} card{'s' if n != 1 else ''} to the want list" if n else "Update want list targets")
+        names = sorted({a.split(" [")[0].split(" (target")[0].replace(" foil", "") for a in added})
+        fh.write(("Want list: add " + ", ".join(names)) if n else "Update want list targets")
     return 0 if (added or updated) else 2
 
 
