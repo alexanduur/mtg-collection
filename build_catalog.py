@@ -1,0 +1,3150 @@
+#!/usr/bin/env python3
+"""
+Build a visual, filterable HTML catalog of the MTG collection - plus a
+viewer for every deck tab in the workbook, and an in-browser deck builder.
+
+Card data comes from Scryfall's bulk-data API and is cached locally, so it
+stays current without you saving any JSON by hand. The first run downloads
+the "Default Cards" file (about 80 MB compressed); later runs reuse the
+cache until Scryfall publishes a newer one.
+
+Inputs:
+  mtg_collection.xlsx    - the whole workbook. The Collection sheet is what
+                            you own; every other sheet shaped like a deck
+                            list is picked up automatically and shown in
+                            the "My decks" tab of the page. A sheet named
+                            "Chocobo Binder" becomes the binder tab.
+  (card data)             - downloaded and cached automatically
+
+Output:
+  mtg_catalog.html        - one self-contained file, open it in any browser
+
+Reference files (from the same Scryfall download, written next to the
+workbook unless --ref-dir says otherwise):
+  mtg_lookup_1.csv              - set, num, name, rarity, ci, mana, type,
+                                  std, mod, owned. Paper printings only.
+                                  Rewritten every run (owned comes from the
+                                  Collection sheet); left alone if unchanged.
+  scryfall_oracle_trimmed.json  - rules text etc. for every English printing,
+                                  keyed "SET NUM"; double-faced cards keep
+                                  each face separately under "faces".
+  scryfall_prices.json          - name, rarity, usd / usd_foil and promo /
+                                  digital flags, under the same "SET NUM" keys,
+                                  so it joins straight onto the oracle file.
+  The two JSON files are only rebuilt when Scryfall publishes new data.
+  card_images.json              - picture links for every printing you own
+                                  (Collection sheet), keyed "SET NUM". Rewritten
+                                  each run if anything changed, so new cards get
+                                  pictures as soon as you add them.
+
+Usage:
+  python3 build_catalog.py                     # normal run
+  python3 build_catalog.py --refresh           # force a fresh download
+  python3 build_catalog.py --offline           # use the cache, never download
+  python3 build_catalog.py --no-ref            # skip the reference files
+  python3 build_catalog.py --ref-dir "D:\\MTG"   # put the reference files elsewhere
+  python3 build_catalog.py --xlsx other.xlsx --out other.html
+
+Requires: openpyxl  (pip install openpyxl).  Everything else is standard library.
+"""
+
+import argparse
+import base64
+import csv
+import gzip
+import io
+import json
+import os
+import re
+import sys
+import urllib.request
+from datetime import datetime, timezone
+
+try:
+    import openpyxl
+except ImportError:
+    sys.exit("openpyxl is required.  Install it with:  pip install openpyxl")
+
+BULK_INDEX = "https://api.scryfall.com/bulk-data"
+BULK_TYPE = "default_cards"   # every English printing: images, prices, legalities
+CACHE_NAME = "scryfall_cache.jsonl.gz"
+STAMP_NAME = "scryfall_cache.stamp"
+UA = "PersonalMTGCatalog/1.2"
+
+LOOKUP_CSV = "mtg_lookup_1.csv"
+ORACLE_JSON = "scryfall_oracle_trimmed.json"
+PRICES_JSON = "scryfall_prices.json"
+IMAGES_JSON = "card_images.json"
+REF_STAMP = "reference_files.stamp"   # kept in the cache dir
+
+SKIP_SHEETS = {"collection", "summary", "chocobo binder"}
+
+
+# ----------------------------------------------------------------------------
+# Scryfall bulk data
+# ----------------------------------------------------------------------------
+
+def fetch_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
+
+
+def bulk_entry():
+    index = fetch_json(BULK_INDEX)
+    for entry in index.get("data", []):
+        if entry.get("type") == BULK_TYPE:
+            return entry
+    raise RuntimeError(f"No {BULK_TYPE!r} entry in the Scryfall bulk-data index.")
+
+
+def cache_is_current(cache_dir, entry):
+    stamp = os.path.join(cache_dir, STAMP_NAME)
+    cache = os.path.join(cache_dir, CACHE_NAME)
+    if not (os.path.exists(stamp) and os.path.exists(cache)):
+        return False
+    with open(stamp, encoding="utf-8") as fh:
+        return fh.read().strip() == str(entry.get("updated_at", "")).strip()
+
+
+def download_bulk(cache_dir, entry):
+    url = entry.get("jsonl_download_uri") or entry.get("download_uri")
+    if not url:
+        raise RuntimeError("Bulk entry has no download URL.")
+    cache = os.path.join(cache_dir, CACHE_NAME)
+    tmp = cache + ".part"
+
+    size_mb = (entry.get("compressed_size") or 0) / 1e6
+    print(f"  downloading {entry.get('name')} "
+          f"({size_mb:.0f} MB) published {str(entry.get('updated_at',''))[:10]}")
+
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as out:
+        got = 0
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            out.write(chunk)
+            got += len(chunk)
+            if size_mb:
+                print(f"\r  {min(100, got / (size_mb * 1e6) * 100):5.1f}%", end="", flush=True)
+        print()
+
+    os.replace(tmp, cache)
+    with open(os.path.join(cache_dir, STAMP_NAME), "w", encoding="utf-8") as fh:
+        fh.write(str(entry.get("updated_at", "")))
+    return cache
+
+
+def iter_cards(cache_path):
+    opener = gzip.open if cache_path.endswith(".gz") else open
+    with opener(cache_path, "rt", encoding="utf-8") as fh:
+        first = fh.read(1)
+        fh.seek(0)
+        if first == "[":
+            for card in json.load(fh):
+                yield card
+        else:
+            for line in fh:
+                line = line.strip().rstrip(",")
+                if line and line not in ("[", "]"):
+                    yield json.loads(line)
+
+
+def ensure_cache(cache_dir, refresh=False, offline=False):
+    cache = os.path.join(cache_dir, CACHE_NAME)
+    if offline:
+        if not os.path.exists(cache):
+            sys.exit("No cached card data yet. Run once without --offline first.")
+        print("  using the cached copy (offline)")
+        return cache
+
+    try:
+        entry = bulk_entry()
+    except Exception as exc:
+        if os.path.exists(cache):
+            print(f"  couldn't reach Scryfall ({exc}); using the cached copy")
+            return cache
+        sys.exit(f"Couldn't reach Scryfall and there's no cache yet: {exc}")
+
+    if not refresh and cache_is_current(cache_dir, entry):
+        print(f"  cache is current (Scryfall published {str(entry['updated_at'])[:10]})")
+        return cache
+
+    return download_bulk(cache_dir, entry)
+
+
+# ----------------------------------------------------------------------------
+# Index the bulk data down to the fields the page needs
+# ----------------------------------------------------------------------------
+
+def slim(card):
+    images = card.get("image_uris") or {}
+    if not images and card.get("card_faces"):
+        images = (card["card_faces"][0].get("image_uris") or {})
+
+    oracle = card.get("oracle_text")
+    if not oracle and card.get("card_faces"):
+        oracle = "\n\u2014\n".join(
+            f"{f.get('name','')}: {f.get('oracle_text','')}".strip(": ")
+            for f in card["card_faces"] if f.get("oracle_text"))
+
+    mana = card.get("mana_cost")
+    if not mana and card.get("card_faces"):
+        mana = " // ".join(f.get("mana_cost", "") for f in card["card_faces"]).strip(" /")
+
+    prices = card.get("prices") or {}
+    return {
+        "name": card.get("name", ""),
+        "set": str(card.get("set", "")).upper(),
+        "num": str(card.get("collector_number", "")),
+        "rarity": card.get("rarity", ""),
+        "mana": mana or "",
+        "type": card.get("type_line", ""),
+        "legal": card.get("legalities") or {},
+        "oracle": oracle or "",
+        "usd": prices.get("usd"),
+        "usd_foil": prices.get("usd_foil"),
+        "img_small": images.get("small"),
+        "img_normal": images.get("normal"),
+        "digital": bool(card.get("digital")),
+        "cmc": card.get("cmc"),
+        "ci": "".join(c for c in "WUBRG" if c in (card.get("color_identity") or [])),
+        "fa": bool(card.get("full_art")),
+        "rel": card.get("released_at") or "",
+        "fin": card.get("finishes") or [],
+        "st": card.get("set_type") or "",
+    }
+
+
+def build_index(cache_path, ref=None):
+    """Index every printing three ways: by (set, number), cheapest per name,
+    and every non-digital printing per name (for matching a deck row's set).
+    If a ReferenceBuilder is passed, it sees every card in the same pass."""
+    by_key, by_name, by_name_all = {}, {}, {}
+    total = 0
+    for card in iter_cards(cache_path):
+        if card.get("lang") not in (None, "en"):
+            continue
+        if ref is not None:
+            ref.add(card)
+        s = slim(card)
+        total += 1
+        by_key.setdefault((s["set"], s["num"]), s)
+        if s["digital"]:
+            continue
+        by_name_all.setdefault(s["name"], []).append(s)
+        prev = by_name.get(s["name"])
+        if prev is None:
+            by_name[s["name"]] = s
+        else:
+            try:
+                if s["usd"] and float(s["usd"]) < float(prev["usd"] or 1e9):
+                    by_name[s["name"]] = s
+            except (TypeError, ValueError):
+                pass
+
+    for lst in by_name_all.values():
+        lst.sort(key=lambda s: (0 if s["img_small"] else 1,
+                                _to_float(s["usd"], 9999.0)))
+
+    print(f"  indexed {total:,} printings")
+    return by_key, by_name, by_name_all
+
+
+BASIC_NAMES = ("Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes")
+
+
+def basic_land_art(by_name_all):
+    """Picture for each basic land in the deck builder: a full-art printing that comes in foil,
+    from the most recently released set (main expansions preferred over promos and Secret Lairs)."""
+    out = {}
+    for name in BASIC_NAMES:
+        cands = [p for p in by_name_all.get(name, [])
+                 if p.get("fa") and p.get("img_normal") and "foil" in (p.get("fin") or [])]
+        if not cands:
+            cands = [p for p in by_name_all.get(name, []) if p.get("img_normal")]
+        pref = [p for p in cands if p.get("st") in ("expansion", "core")] or cands
+        if pref:
+            best = max(pref, key=lambda p: (p.get("rel") or "", _num_sort_key(str(p.get("num") or ""))))
+            out[name] = {"i": best["img_normal"], "th": best.get("img_small") or best["img_normal"],
+                         "s": best["set"], "cn": best["num"]}
+    return out
+
+
+def _to_float(v, default):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+# ----------------------------------------------------------------------------
+# Matching a card record to a Scryfall printing
+# ----------------------------------------------------------------------------
+
+def split_multi(value):
+    if value is None:
+        return []
+    return [p.strip() for p in str(value).split(",") if p.strip()]
+
+
+def normalise_num(num):
+    num = str(num).strip()
+    m = re.match(r"^0*(\d+)(.*)$", num)
+    return (m.group(1) + m.group(2)) if m else num
+
+
+BACKGROUND_FILE = "catalog_background.jpg"
+
+
+def background_layer():
+    """Page background: catalog_background.jpg next to this script, embedded so the page stays one file.
+    Without the file the page falls back to the plain dark background."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), BACKGROUND_FILE)
+    if not os.path.exists(path):
+        return ""
+    with open(path, "rb") as f:
+        data = base64.b64encode(f.read()).decode("ascii")
+    return f'url("data:image/jpeg;base64,{data}") center 15% / cover no-repeat fixed,'
+
+
+def resolve(name, set_field, num_field, by_key, by_name, by_name_all):
+    """Best-effort match: exact set+number first, then set-matching printing,
+    then the cheapest known printing of that name."""
+    sets = split_multi(set_field)
+    nums = split_multi(num_field)
+    name = (name or "").strip()
+
+    for s in sets:
+        for n in nums or [""]:
+            for candidate in (str(n).strip(), normalise_num(n)):
+                hit = by_key.get((s.upper(), candidate))
+                if hit:
+                    return hit
+
+    printings = by_name_all.get(name) or by_name_all.get(name.split(" // ")[0])
+    if printings:
+        for s in sets:
+            for p in printings:
+                if p["set"] == s.upper():
+                    return p
+        return printings[0]
+
+    return by_name.get(name) or by_name.get(name.split(" // ")[0]) or {}
+
+
+def to_card_json(name, card, qty, extra_type="", extra_color="", extra_rarity="", price_override=None):
+    legal = card.get("legal") or {}
+    usd = None
+    if card.get("usd"):
+        try:
+            usd = round(float(card["usd"]), 2)
+        except (TypeError, ValueError):
+            usd = None
+    return {
+        "n": name,
+        "s": card.get("set") or "",
+        "cn": card.get("num") or "",
+        "q": qty,
+        "c": extra_color or "",
+        "m": card.get("mana") or "",
+        "t": card.get("type") or extra_type or "",
+        "r": (card.get("rarity") or extra_rarity or "").title() or "\u2014",
+        "std": legal.get("standard") == "legal",
+        "mod": legal.get("modern") == "legal",
+        "cmd": legal.get("commander") == "legal",
+        "ci": card.get("ci") or "",
+        "p": usd,
+        "o": card.get("oracle") or "",
+        "i": card.get("img_normal") or "",
+        "th": card.get("img_small") or card.get("img_normal") or "",
+        "mv": _mana_value(card.get("cmc")),
+    }
+
+
+def _mana_value(cmc):
+    """Scryfall's mana value as a whole number (None when unknown, e.g. an unmatched row)."""
+    try:
+        v = float(cmc)
+    except (TypeError, ValueError):
+        return None
+    return int(v) if v == int(v) else v
+
+
+# ----------------------------------------------------------------------------
+# Collection sheet
+# ----------------------------------------------------------------------------
+
+def load_collection(wb, sheet="Collection"):
+    if sheet not in wb.sheetnames:
+        sys.exit(f"No sheet named {sheet!r} in the workbook. Found: {wb.sheetnames}")
+    rows = list(wb[sheet].iter_rows(values_only=True))
+    header = [str(h).strip() if h is not None else "" for h in rows[0]]
+    out = []
+    for raw in rows[1:]:
+        if not any(v is not None for v in raw):
+            continue
+        rec = dict(zip(header, raw))
+        if rec.get("Card"):
+            out.append(rec)
+    return out
+
+
+COLOR_ORDER = ["White", "Blue", "Black", "Red", "Green",
+               "Multicolor", "Multicolor Hybrid", "Colorless"]
+
+
+# Physical box sections, in the order of the Physical filter. Lands and colorless
+# cards are kept apart from the sets in the box, so they only appear under
+# "Lands" / "Colorless", and casual-only (non-Modern) cards only under "Casual". Modern-legal TLE cards file with TLA, and SOA / SOC cards file with SOS. Every other card appears under each of its listed sets
+# that has its own section (Banishing Light, FDN + EOE, shows under both), and
+# under "Other" when none of its sets does.
+PHYS_SECTIONS = ["FRA", "HOB", "TMT", "SPM", "ECL", "TLA", "EOE", "SOS", "FDN"]
+SET_ALIAS = {"TLE": "TLA", "SOA": "SOS", "SOC": "SOS"}   # SOA (Mystical Archive) and SOC (Commander) cards file with SOS
+
+
+def physical_sections(rec):
+    if "Land" in str(rec.get("Type") or ""):
+        # casual-only lands are kept with the other casual cards
+        return ["Casual"] if str(rec.get("Legality") or "").strip().lower() == "casual" else ["Lands"]
+    if str(rec.get("Color") or "") == "Colorless":
+        # casual-only colorless cards are kept with the other casual cards
+        return ["Casual"] if str(rec.get("Legality") or "").strip().lower() == "casual" else ["Colorless"]
+    if str(rec.get("Legality") or "").strip().lower() == "casual":
+        return ["Casual"]  # casual-only (non-Modern) cards have their own box section
+    # TLE cards that are Modern/Standard legal live with their main set, TLA
+    sets = []
+    for s in split_multi(rec.get("Set")):
+        s = SET_ALIAS.get(s.upper(), s.upper())
+        if s not in sets:
+            sets.append(s)
+    found = [s for s in sets if s in PHYS_SECTIONS]
+    # printings from non-category sets fold into FDN if FDN is listed, else count as Other
+    if found and "FDN" not in found and any(x not in PHYS_SECTIONS for x in sets):
+        found.append("Other")
+    return found or ["Other"]
+
+
+def build_collection_records(collection, by_key, by_name, by_name_all):
+    records, unmatched = [], []
+    for rec in collection:
+        card = resolve(rec.get("Card"), rec.get("Set"), rec.get("Collector #"),
+                       by_key, by_name, by_name_all)
+        if not card:
+            unmatched.append(str(rec.get("Card")))
+
+        try:
+            qty = int(rec.get("Qty"))
+        except (TypeError, ValueError):
+            qty = 1
+
+        j = to_card_json(str(rec.get("Card") or "").strip(), card, qty,
+                         extra_type=str(rec.get("Type") or ""),
+                         extra_color=str(rec.get("Color") or "Colorless"),
+                         extra_rarity=str(rec.get("Rarity") or ""))
+        if not j["s"]:
+            j["s"] = str(rec.get("Set") or "")
+        j["ph"] = physical_sections(rec)
+        if not j["cn"]:
+            j["cn"] = str(rec.get("Collector #") or "")
+        if not j["m"]:
+            j["m"] = str(rec.get("Mana") or "")
+        records.append(j)
+
+    # printing keys ("fra 277") so a search for one printing also finds the other printings of that card
+    keys = {}
+    for rec in collection:
+        for s in split_multi(rec.get("Set")):
+            for n in str(rec.get("Collector #") or "").split(","):
+                keys.setdefault(str(rec.get("Card") or "").strip(), set()).add(
+                    f"{s.strip().lower()} {n.strip().lstrip('0').lower()}")
+    for r in records:
+        ks = keys.get(r["n"], set())
+        if len(ks) > 1:
+            r["sk"] = sorted(ks)
+    records.sort(key=lambda r: (COLOR_ORDER.index(r["c"]) if r["c"] in COLOR_ORDER else 99,
+                                r["n"].lower()))
+    return records, unmatched
+
+
+# ----------------------------------------------------------------------------
+# Deck sheets - two shapes, detected generically
+# ----------------------------------------------------------------------------
+
+TYPE_BUCKETS = [
+    ("Land", "Lands"), ("Creature", "Creatures"), ("Planeswalker", "Planeswalkers"),
+    ("Instant", "Instants"), ("Sorcery", "Sorceries"), ("Artifact", "Artifacts"),
+    ("Enchantment", "Enchantments"),
+]
+
+
+def bucket_from_type(type_text):
+    t = str(type_text or "")
+    for needle, label in TYPE_BUCKETS:
+        if needle in t:
+            return label
+    return "Other"
+
+
+def parse_title_block_decks(ws):
+    """Sheets like 'Yuna Bant' / 'Elves Modern': one or more decks, each its
+    own title row, blurb row, then a 'Section | Qty | Card | Set | Notes'
+    header with an optional sideboard in columns G-J, ending at MAIN TOTAL."""
+    decks = []
+    rows = list(ws.iter_rows(values_only=True))
+    for i, row in enumerate(rows):
+        if row[0] == "Section" and row[1] == "Qty" and row[2] == "Card":
+            title = rows[i - 2][0] if i >= 2 and isinstance(rows[i - 2][0], str) else ws.title
+            blurb = rows[i - 1][0] if i >= 1 and isinstance(rows[i - 1][0], str) else ""
+            main, side = [], []
+            for r in rows[i + 1:]:
+                if r[0] == "MAIN TOTAL":
+                    break
+                if isinstance(r[1], int) and r[2]:
+                    main.append({"section": r[0] or "Other", "qty": r[1], "name": r[2],
+                                "set": r[3], "notes": r[4] or ""})
+                if len(r) > 8 and isinstance(r[6], int) and r[7]:
+                    side.append({"qty": r[6], "name": r[7], "set": r[8] if len(r) > 8 else "",
+                                "notes": r[9] if len(r) > 9 else ""})
+            decks.append({"name": str(title), "blurb": str(blurb or ""), "sheet": ws.title,
+                         "info": {}, "main": main, "side": side})
+    return decks
+
+
+def parse_simple_list_deck(ws):
+    """Sheets like 'Primo Zimone' / 'Yuna Commander': a single flat decklist
+    starting at row 1, with a 'Deck Info' label/value panel off to the side."""
+    rows = list(ws.iter_rows(values_only=True))
+    header = rows[0]
+
+    def find(label):
+        for idx, v in enumerate(header):
+            if v == label:
+                return idx
+        return None
+
+    cat_col = find("Category")
+    type_col = find("Type")
+    num_col = find("Collector #")
+    info_col = find("Deck Info")
+
+    info = {}
+    if info_col is not None:
+        for r in rows[1:]:
+            label = r[info_col] if info_col < len(r) else None
+            value = r[info_col + 1] if info_col + 1 < len(r) else None
+            if label:
+                info[str(label)] = value
+
+    main = []
+    for r in rows[1:]:
+        qty, name, set_ = r[0], r[1], r[2] if len(r) > 2 else None
+        if not (isinstance(qty, int) and name):
+            continue
+        if cat_col is not None and cat_col < len(r) and r[cat_col]:
+            section = r[cat_col]
+        elif type_col is not None and type_col < len(r):
+            section = bucket_from_type(r[type_col])
+        else:
+            section = "Other"
+        num = r[num_col] if num_col is not None and num_col < len(r) else None
+        main.append({"section": section, "qty": qty, "name": name, "set": set_, "num": num, "notes": ""})
+
+    name = info.get("Name") or ws.title
+    blurb = info.get("Strategy") or info.get("Commander text") or ""
+    return [{"name": str(name), "blurb": str(blurb or ""), "sheet": ws.title,
+             "info": {k: v for k, v in info.items() if v is not None}, "main": main, "side": []}]
+
+
+def parse_decks(wb):
+    decks = []
+    for name in wb.sheetnames:
+        if name.strip().lower() in SKIP_SHEETS:
+            continue
+        ws = wb[name]
+        rows = list(ws.iter_rows(min_row=1, max_row=1, values_only=True))
+        header = rows[0] if rows else ()
+        if header[:1] == ("Qty",) and len(header) > 1 and header[1] == "Card":
+            decks.extend(parse_simple_list_deck(ws))
+        else:
+            found = parse_title_block_decks(ws)
+            if found:
+                decks.extend(found)
+    return decks
+
+
+def enrich_decks(decks, by_key, by_name, by_name_all):
+    for deck in decks:
+        for side_key in ("main", "side"):
+            enriched = []
+            for entry in deck[side_key]:
+                card = resolve(entry["name"], entry.get("set"), entry.get("num"), by_key, by_name, by_name_all)
+                j = to_card_json(str(entry["name"]).strip(), card, entry["qty"])
+                if not j["s"] and entry.get("set"):
+                    j["s"] = str(entry["set"])
+                j["section"] = entry.get("section", "")
+                j["notes"] = entry.get("notes", "")
+                enriched.append(j)
+            deck[side_key] = enriched
+    return decks
+
+
+# ----------------------------------------------------------------------------
+# Chocobo Binder tab (optional sheet)
+# ----------------------------------------------------------------------------
+
+BINDER_SHEET = "Chocobo Binder"
+
+
+def deck_label(sheet):
+    """Short deck name for the binder overlay: 'Jodah Commander' -> 'Jodah'."""
+    s = str(sheet or "").strip()
+    for tail in (" Commander",):
+        if s.endswith(tail) and len(s) > len(tail):
+            s = s[: -len(tail)]
+    return s
+
+
+def is_precon(deck):
+    """A deck tab made from a bought precon: its Deck Info 'Source' starts 'Purchased precon'."""
+    return str((deck.get("info") or {}).get("Source") or "").strip().lower().startswith("purchased precon")
+
+
+def is_formed(deck):
+    """A deck that's physically put together from your own cards (its cards are out of the
+    binder): its Deck Info 'Source' starts 'Built from owned cards' - Jodah and Najeela today.
+    Precons hold their own copies, and list-only tabs (Elves, Yuna Bant) aren't built,
+    so neither claims binder cards."""
+    return str((deck.get("info") or {}).get("Source") or "").strip().lower().startswith("built from owned cards")
+
+
+def deck_index(decks):
+    """{front-face name, lowercased: {deck label: copies}} for every card in a physically built deck."""
+    idx = {}
+    for d in decks or []:
+        if is_precon(d) or not is_formed(d):
+            continue
+        label = deck_label(d.get("sheet") or d.get("name"))
+        for part in ("main", "side"):
+            for c in d.get(part) or []:
+                key = str(c.get("n") or c.get("name") or "").split(" // ")[0].strip().lower()
+                if not key:
+                    continue
+                try:
+                    q = int(c.get("q") or c.get("qty") or 1)
+                except (TypeError, ValueError):
+                    q = 1
+                per = idx.setdefault(key, {})
+                per[label] = per.get(label, 0) + q
+    return idx
+
+
+def owned_by_name(collection):
+    """{front-face name, lowercased: copies owned} from the Collection sheet."""
+    out = {}
+    for rec in collection or []:
+        key = str(rec.get("Card") or "").split(" // ")[0].strip().lower()
+        try:
+            q = int(rec.get("Qty"))
+        except (TypeError, ValueError):
+            q = 1
+        if key:
+            out[key] = out.get(key, 0) + q
+    return out
+
+
+FOIL_RE = re.compile(r"Foil:\s*([A-Za-z0-9]+)\s+([0-9A-Za-z]+)(?:\s*x(\d+))?", re.I)
+
+
+def foil_printings(collection):
+    """{(SET, num): foil copies or None for 'every copy'} from the Collection Notes column,
+    written as 'Foil: FRA 368' (all copies) or 'Foil: FRA 220 x1' (just that many)."""
+    out = {}
+    for rec in collection or []:
+        try:
+            qty = int(rec.get("Qty"))
+        except (TypeError, ValueError):
+            qty = 1
+        # 'every copy' means the row's quantity when the row is one printing; a merged
+        # row's split between printings isn't recorded, so count one unless 'xN' says more
+        single = len(split_multi(rec.get("Collector #"))) <= 1
+        for m in FOIL_RE.finditer(str(rec.get("Notes") or "")):
+            n = int(m.group(3)) if m.group(3) else (qty if single else 1)
+            k = (m.group(1).upper(), normalise_num(m.group(2)))
+            out[k] = out.get(k, 0) + n
+    return out
+
+
+def load_binder(wb, by_key, by_name, by_name_all, decks=None, collection=None):
+    """Reads the 'Chocobo Binder' sheet (Section | Color | Card | Set | Collector # |
+    Rarity | Qty | Price (USD ea) | ... | Slots) and lays it out as pages of nine
+    pockets. Rows whose Card starts with '--' are spare pockets. Returns None when
+    the workbook has no such sheet."""
+    if BINDER_SHEET not in wb.sheetnames:
+        return None
+    rows = list(wb[BINDER_SHEET].iter_rows(min_row=1, max_col=12, values_only=True))
+    if not rows:
+        return None
+    header = [str(h).strip() if h is not None else "" for h in rows[0]]
+    need = ["Section", "Color", "Card", "Set", "Collector #", "Rarity", "Qty", "Price (USD ea)", "Slots"]
+    if any(n not in header for n in need):
+        print(f"  '{BINDER_SHEET}' sheet is missing columns; skipping the binder tab")
+        return None
+    ix = {h: i for i, h in enumerate(header)}
+    in_decks = deck_index(decks)
+    owned_names = owned_by_name(collection)
+    foils = foil_printings(collection)
+
+    cards, cidx, slots = [], {}, {}
+    for r in rows[1:]:
+        name = r[ix["Card"]]
+        slot_text = str(r[ix["Slots"]] if r[ix["Slots"]] is not None else "").strip()
+        m = re.match(r"^(\d+)(?:\s*-\s*(\d+))?$", slot_text)
+        if not name or not m:
+            continue
+        first, last = int(m.group(1)), int(m.group(2) or m.group(1))
+        name = str(name).strip()
+        if name.startswith("--"):
+            idx, label = -1, ""
+        else:
+            set_field, num_field = r[ix["Set"]], r[ix["Collector #"]]
+            key = (name, str(set_field), str(num_field))
+            if key not in cidx:
+                card = resolve(name, set_field, num_field, by_key, by_name, by_name_all)
+                try:
+                    qty = int(r[ix["Qty"]])
+                except (TypeError, ValueError):
+                    qty = 1
+                j = to_card_json(name, card, qty,
+                                 extra_color=str(r[ix["Color"]] or "Colorless"),
+                                 extra_rarity=str(r[ix["Rarity"]] or ""))
+                try:
+                    j["p"] = round(float(r[ix["Price (USD ea)"]]), 2)
+                except (TypeError, ValueError):
+                    pass
+                if not j["s"]:
+                    j["s"] = str(set_field or "").split(",")[0].strip()
+                if not j["cn"]:
+                    j["cn"] = str(num_field or "")
+                # foil copies in this pocket (shown with a foil shine)
+                sets_, nums_ = split_multi(set_field), split_multi(num_field)
+                pairs = list(zip(sets_, nums_)) if len(sets_) == len(nums_) else [(sets_[0] if sets_ else "", n) for n in nums_]
+                fo = 0
+                for s_, n_ in pairs:
+                    k_ = (s_.upper(), normalise_num(n_))
+                    if k_ in foils:
+                        fo += foils[k_]
+                if fo:
+                    j["fo"] = min(fo, qty)
+                front = name.split(" // ")[0].strip().lower()
+                dk = in_decks.get(front)
+                if dk:
+                    j["dk"] = list(dk)    # deck tabs this card is listed in
+                    # in two or more built decks but not enough copies for each: one copy is shared
+                    if len(dk) > 1 and owned_names.get(front, 0) < sum(dk.values()):
+                        j["sh"] = 1
+                cidx[key] = len(cards)
+                cards.append(j)
+            idx = cidx[key]
+            # page labels: color group + rarity block, e.g. "Red mythics", "Red rares", "Red U/C"
+            label = f'{r[ix["Section"]]} ' + {"M": "mythics", "R": "rares"}.get(str(r[ix["Rarity"]] or "").strip(), "U/C")
+        for s in range(first, last + 1):
+            slots[s] = (idx, label)
+
+    if not slots:
+        return None
+    n_pages = (max(slots) + 8) // 9
+    pages = []
+    for pg in range(1, n_pages + 1):
+        picks = [slots.get((pg - 1) * 9 + k + 1, (-1, "")) for k in range(9)]
+        labels = []
+        for idx, label in picks:
+            if idx >= 0 and (not labels or labels[-1] != label):
+                labels.append(label)
+        pages.append({"pg": pg, "l": labels, "s": [p[0] for p in picks]})
+
+    value = sum((cards[i]["p"] or 0) * cards[i]["q"] for pg in pages for i in pg["s"] if i >= 0)
+    print(f"  binder: {n_pages} pages, {sum(1 for p in pages for i in p['s'] if i >= 0)} pockets "
+          f"holding {sum(cards[i]['q'] for p in pages for i in p['s'] if i >= 0)} cards")
+    return {"name": BINDER_SHEET, "value": round(value, 2), "cards": cards, "pages": pages}
+
+
+
+# ----------------------------------------------------------------------------
+# Reference files: lookup CSV + trimmed oracle / prices JSON
+# ----------------------------------------------------------------------------
+
+LEGAL_FORMATS = ("standard", "pioneer", "modern", "legacy", "commander", "historic")
+
+
+def _face_mana(card):
+    mana = card.get("mana_cost")
+    if not mana and card.get("card_faces"):
+        mana = " // ".join(f.get("mana_cost", "") for f in card["card_faces"]).strip(" /")
+    return mana or ""
+
+
+def _stats(obj, into):
+    if obj.get("power") is not None or obj.get("toughness") is not None:
+        into["pt"] = f"{obj.get('power', '')}/{obj.get('toughness', '')}"
+    for field in ("loyalty", "defense"):
+        if obj.get(field) is not None:
+            into[field] = obj[field]
+    return into
+
+
+def oracle_trim(card):
+    """The rules-relevant fields of one printing, compact enough to attach."""
+    faces = card.get("card_faces") or []
+    legal = card.get("legalities") or {}
+    out = {
+        "name": card.get("name", ""),
+        "set": str(card.get("set", "")).upper(),
+        "num": str(card.get("collector_number", "")),
+        "mana": _face_mana(card),
+        "cmc": card.get("cmc"),
+        "type": card.get("type_line", ""),
+        "ci": "".join(sorted(card.get("color_identity") or [])),
+        "oracle": card.get("oracle_text") or "",
+        "keywords": card.get("keywords") or [],
+        "legal": [f for f in LEGAL_FORMATS if legal.get(f) in ("legal", "restricted")],
+    }
+    banned = [f for f in LEGAL_FORMATS if legal.get(f) == "banned"]
+    if banned:
+        out["banned"] = banned
+    _stats(card, out)
+    if faces:
+        out["faces"] = [_stats(f, {
+            "name": f.get("name", ""),
+            "mana": f.get("mana_cost", ""),
+            "type": f.get("type_line", ""),
+            "oracle": f.get("oracle_text", ""),
+        }) for f in faces]
+    if not out["keywords"]:
+        del out["keywords"]
+    return out
+
+
+def _num_sort_key(num):
+    m = re.match(r"^(\d+)(.*)$", num)
+    return (0, int(m.group(1)), m.group(2)) if m else (1, 0, num)
+
+
+class ReferenceBuilder:
+    """Collects the reference files while the card data is read once."""
+
+    def __init__(self, owned, want_json):
+        self.owned = owned                # {(SET, num): qty}
+        self.want_json = want_json
+        self.csv_rows = []
+        self.oracle = {}
+        self.prices = {}
+
+    def add(self, card):
+        set_code = str(card.get("set", "")).upper()
+        num = str(card.get("collector_number", ""))
+        legal = card.get("legalities") or {}
+
+        if not card.get("digital"):
+            self.csv_rows.append([
+                set_code, num, card.get("name", ""),
+                (card.get("rarity") or " ")[0].upper(),
+                "".join(sorted(card.get("color_identity") or [])),
+                _face_mana(card),
+                card.get("type_line", ""),
+                "Y" if legal.get("standard") == "legal" else "N",
+                "Y" if legal.get("modern") == "legal" else "N",
+                self.owned.get((set_code, num), 0),
+            ])
+
+        if not self.want_json or card.get("layout") == "art_series":
+            return
+        key = f"{set_code} {num}"
+        if key in self.oracle:
+            return
+        trimmed = oracle_trim(card)
+        self.oracle[key] = trimmed
+        prices = card.get("prices") or {}
+        usd, usd_foil = prices.get("usd"), prices.get("usd_foil")
+        if not (usd or usd_foil):
+            return                      # no USD price: leave it out of the price file
+        priced = {"name": trimmed["name"], "rarity": card.get("rarity", "")}
+        if usd:
+            priced["usd"] = usd
+        if usd_foil:
+            priced["usd_foil"] = usd_foil
+        if card.get("promo"):
+            priced["promo"] = True
+        if card.get("digital"):
+            priced["digital"] = True
+        self.prices[key] = priced
+
+    # -- writing -----------------------------------------------------------
+
+    def write_csv(self, path):
+        self.csv_rows.sort(key=lambda r: (r[0], _num_sort_key(r[1])))
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator="\r\n")
+        w.writerow(["set", "num", "name", "rarity", "ci", "mana", "type", "std", "mod", "owned"])
+        w.writerows(self.csv_rows)
+        data = buf.getvalue().encode("utf-8")
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                if fh.read() == data:
+                    print(f"  {os.path.basename(path)} already up to date")
+                    return False
+        _atomic_write(path, data)
+        print(f"  wrote {os.path.basename(path)} ({len(self.csv_rows):,} rows)")
+        return True
+
+    def write_json(self, ref_dir, published):
+        about = {
+            "source": "Scryfall Default Cards bulk data",
+            "published": published,
+            "built": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "key": 'set code + space + collector number, e.g. "FIN 123"',
+        }
+        for name, cards, note in (
+            (ORACLE_JSON, self.oracle, "faces holds each side of double-faced / split cards"),
+            (PRICES_JSON, self.prices,
+             "USD prices only, same keys as scryfall_oracle_trimmed.json; TCGplayer market "
+             "snapshot. Printings with no USD price are left out; promo / digital appear only when true"),
+        ):
+            doc = {"about": dict(about, note=note, count=len(cards)), "cards": cards}
+            data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            _atomic_write(os.path.join(ref_dir, name), data)
+            print(f"  wrote {name} ({len(cards):,} printings, {len(data) / 1e6:.0f} MB)")
+
+
+def _atomic_write(path, data):
+    tmp = path + ".part"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+
+
+def owned_by_printing(collection):
+    """{(SET, num): qty} from the Collection sheet. A merged row that lists
+    several printings credits its full quantity to each of them."""
+    owned = {}
+    for rec in collection:
+        sets = [s.upper() for s in split_multi(rec.get("Set"))]
+        nums = [str(n) for n in split_multi(rec.get("Collector #"))]
+        try:
+            qty = int(rec.get("Qty"))
+        except (TypeError, ValueError):
+            qty = 1
+        if len(sets) == len(nums):
+            pairs = zip(sets, nums)
+        elif len(sets) == 1:
+            pairs = ((sets[0], n) for n in nums)
+        else:
+            pairs = ((s, n) for s in sets for n in nums)
+        for s, n in pairs:
+            for candidate in {n, normalise_num(n)}:
+                owned[(s, candidate)] = owned.get((s, candidate), 0) + qty
+    return owned
+
+
+def write_card_images(path, collection, by_key):
+    """card_images.json: image links for only the printings in the Collection sheet."""
+    cards, missing = {}, []
+    for (set_code, num) in sorted(owned_by_printing(collection)):
+        hit = by_key.get((set_code, num))
+        if not hit:
+            continue
+        key = f"{set_code} {hit['num']}"
+        if key in cards:
+            continue
+        if hit.get("img_normal"):
+            cards[key] = {"name": hit["name"], "normal": hit["img_normal"],
+                          "small": hit.get("img_small") or hit["img_normal"]}
+        else:
+            missing.append(key)
+    doc = {"about": {"source": "Scryfall Default Cards bulk data",
+                     "note": "Picture links for owned printings only (Collection sheet)",
+                     "key": 'set code + space + collector number, e.g. "FIN 123"',
+                     "count": len(cards)},
+           "cards": cards}
+    data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            old = fh.read()
+        try:
+            if json.loads(old).get("cards") == cards:
+                print(f"  {IMAGES_JSON} already up to date ({len(cards):,} printings)")
+                return
+        except ValueError:
+            pass
+    _atomic_write(path, data)
+    print(f"  wrote {IMAGES_JSON} ({len(cards):,} printings, {len(data) / 1e3:.0f} KB)"
+          + (f"; {len(missing)} have no picture on Scryfall" if missing else ""))
+
+
+def read_stamp(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+# ----------------------------------------------------------------------------
+# HTML
+# ----------------------------------------------------------------------------
+
+PAGE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="theme-color" content="#101418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MTG Catalog">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Card catalog</title>
+<style>
+  :root {
+    --ink:        #101418;
+    --ink-raised: #171d24;
+    --ink-line:   #242c36;
+    --text:       #e7e3da;
+    --text-dim:   #8e9099;
+    --white:  #f2e3bd;
+    --blue:   #7fb6df;
+    --black:  #a99fb2;
+    --red:    #e08a76;
+    --green:  #86bf96;
+    --gold:   #dcc271;
+    --grey:   #9aa0a8;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 8.5rem; }
+  body {
+    margin: 0; color: var(--text);
+    background: linear-gradient(180deg, rgba(11,14,18,.42) 0, rgba(11,14,18,.80) 55vh, rgba(11,14,18,.90) 100%) fixed,
+                __BG__ var(--ink);
+    font: 400 15px/1.55 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, select, input { font-family: inherit; }
+
+  header { padding: 2.2rem 1.5rem 0; max-width: 1500px; margin: 0 auto; }
+  h1 { margin: 0; font-size: clamp(2rem, 5vw, 3.1rem); font-weight: 400; letter-spacing: -0.02em; }
+  .tally { margin: .45rem 0 0; color: var(--text-dim); font-size: .95rem; }
+  .tally b { color: var(--text); font-weight: 400; }
+  .asof { margin: .15rem 0 1.1rem; color: var(--text-dim); font-size: .8rem; }
+
+  .modes { display: flex; gap: 1.6rem; border-bottom: 1px solid var(--ink-line); }
+  .mode {
+    background: none; border: none; color: var(--text-dim); cursor: pointer;
+    font: inherit; font-size: 1rem; padding: 0 0 .7rem; border-bottom: 2px solid transparent;
+  }
+  .mode.active { color: var(--text); border-color: var(--gold); }
+  .mode:hover { color: var(--text); }
+
+  .controls {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(16,20,24,.93); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--ink-line); padding: .85rem 1.5rem;
+  }
+  .controls-inner { max-width: 1500px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+  input[type=search], input[type=text], select {
+    background: var(--ink-raised); border: 1px solid var(--ink-line); color: var(--text);
+    border-radius: 3px; padding: .48rem .65rem; font-size: .9rem;
+  }
+  input[type=search] { flex: 1 1 15rem; min-width: 11rem; }
+  input[type=search]::placeholder, input[type=text]::placeholder { color: var(--text-dim); }
+  :focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+
+  .pips { display: flex; gap: .3rem; }
+  .pip {
+    width: 2rem; height: 2rem; border-radius: 50%;
+    border: 1px solid var(--ink-line); background: var(--ink-raised); color: var(--text-dim);
+    font: 600 .78rem/1 system-ui, sans-serif; display: grid; place-items: center; cursor: pointer;
+  }
+  .pip[data-c="White"] { color: var(--white); }
+  .pip[data-c="Blue"] { color: var(--blue); }
+  .pip[data-c="Black"] { color: var(--black); }
+  .pip[data-c="Red"] { color: var(--red); }
+  .pip[data-c="Green"] { color: var(--green); }
+  .pip[data-c="Multicolor"], .pip[data-c="Multicolor Hybrid"] { color: var(--gold); }
+  .pip[data-c="Colorless"] { color: var(--grey); }
+  .pip[aria-pressed="true"] { background: currentColor; }
+  .pip[aria-pressed="true"] span { color: var(--ink); }
+
+  .spacer { flex: 1 1 auto; }
+  .reset, .link-btn {
+    background: none; border: none; color: var(--text-dim); font-size: .88rem;
+    cursor: pointer; text-decoration: underline; text-underline-offset: 3px; padding: .4rem;
+  }
+  .reset:hover, .link-btn:hover { color: var(--text); }
+
+  .btn {
+    background: var(--ink-raised); border: 1px solid var(--ink-line); color: var(--text);
+    border-radius: 3px; padding: .48rem .8rem; font-size: .88rem; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--gold); }
+  .btn.primary { border-color: var(--gold); color: var(--gold); }
+  .btn.danger:hover { border-color: var(--red); color: var(--red); }
+
+  main { max-width: 1500px; margin: 0 auto; padding: 1.4rem 1.5rem 5rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 1.35rem 1.1rem; }
+  .grid.small { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 1rem .8rem; }
+  .card { position: relative; cursor: pointer; margin: 0; }
+  .frame {
+    position: relative; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%;
+    overflow: hidden; background: var(--ink-raised); box-shadow: 0 0 0 1px var(--ink-line);
+  }
+  .frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .noimg { height: 100%; display: grid; place-content: center; padding: 1rem; text-align: center;
+           color: var(--text-dim); font-size: .82rem; }
+  .fwrap { position: relative; }
+  .card.in-binder .frame { box-shadow: 0 0 0 2px var(--gold), 0 0 14px rgba(220,194,113,.45); }
+  .meta .bspot { display: block; color: var(--gold); font-size: .76rem; }
+  .qty { position: absolute; top: -.6rem; right: -.6rem; z-index: 2; background: #101418;
+         border: 1px solid var(--gold); color: var(--gold); border-radius: 999px; padding: .05rem .45rem;
+         font: 700 .76rem/1.4 system-ui, sans-serif; box-shadow: 0 1px 5px rgba(0,0,0,.7); pointer-events: none; }
+  .card .nm-top { display: block; font-size: .88rem; line-height: 1.3; margin-bottom: .4rem; padding-right: 1.9rem;
+                  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+  .meta { margin-top: .45rem; font-size: .84rem; line-height: 1.35; text-shadow: 0 1px 3px rgba(0,0,0,.85); }
+  .meta .sub { color: #a9abb3; }
+  .meta .nm { display: block; }
+  .meta .sub { color: var(--text-dim); font-size: .78rem; }
+
+  .empty { color: var(--text-dim); padding: 4rem 0; text-align: center; }
+  .empty b { display: block; color: var(--text); font-size: 1.15rem; margin-bottom: .4rem; }
+  #sentinel { height: 1px; }
+
+  dialog { border: 1px solid var(--ink-line); background: var(--ink-raised); color: var(--text);
+           border-radius: 6px; padding: 0; max-width: 640px; width: calc(100% - 2rem); }
+  dialog::backdrop { background: rgba(8,10,13,.78); }
+  .sheet { display: grid; grid-template-columns: 200px 1fr; gap: 1.25rem; padding: 1.25rem; }
+  .sheet img { width: 100%; border-radius: 4.75% / 3.5%; }
+  .sheet h2 { margin: 0 0 .15rem; font-size: 1.3rem; font-weight: 400; }
+  .sheet .sub { color: var(--text-dim); font-size: .85rem; margin-bottom: .75rem; }
+  .sheet dl { display: grid; grid-template-columns: auto 1fr; gap: .2rem .8rem; margin: 0 0 .85rem; font-size: .88rem; }
+  .sheet dt { color: var(--text-dim); }
+  .sheet dd { margin: 0; }
+  .rules { white-space: pre-wrap; font-size: .88rem; border-top: 1px solid var(--ink-line); padding-top: .75rem; }
+  .close { position: absolute; top: .5rem; right: .7rem; background: none; border: none;
+           color: var(--text-dim); font-size: 1.5rem; cursor: pointer; line-height: 1; }
+  @media (max-width: 560px) { .sheet { grid-template-columns: 1fr; } }
+
+  /* ---- deck viewer ---- */
+  .deck-head { margin-bottom: 1.4rem; }
+  .deck-head h2 { margin: 0 0 .3rem; font-size: 1.5rem; font-weight: 400; }
+  .deck-head p { margin: 0; color: var(--text-dim); font-size: .9rem; max-width: 68ch; }
+  .deck-info { margin-top: .7rem; font-size: .85rem; color: var(--text-dim); }
+  .deck-info b { color: var(--text); font-weight: 400; }
+  .section-title { font-size: 1rem; margin: 1.8rem 0 .8rem; padding-bottom: .35rem;
+                   border-bottom: 1px solid var(--ink-line); }
+  .section-title:first-of-type { margin-top: 0; }
+
+  /* ---- deck builder ---- */
+  .builder { display: grid; grid-template-columns: 1fr 340px; gap: 1.6rem; align-items: start; }
+  .builder .grid { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
+  .builder .card:hover .frame { box-shadow: 0 0 0 2px var(--gold); }
+  .deckpanel {
+    position: sticky; top: 6rem;
+    background: var(--ink-raised); border: 1px solid var(--ink-line); border-radius: 6px;
+    padding: 1rem; max-height: calc(100vh - 8rem); overflow-y: auto;
+  }
+  .deckpanel h3 { margin: 0 0 .2rem; font-size: 1.05rem; font-weight: 400; }
+  .deckpanel .count { color: var(--text-dim); font-size: .82rem; margin-bottom: .8rem; }
+  .deckrow {
+    display: flex; align-items: center; gap: .5rem; padding: .3rem 0;
+    border-bottom: 1px solid var(--ink-line); font-size: .86rem;
+  }
+  .deckrow .nm { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stepper { display: flex; align-items: center; gap: .3rem; }
+  .stepper button {
+    width: 1.4rem; height: 1.4rem; border-radius: 3px; border: 1px solid var(--ink-line);
+    background: var(--ink); color: var(--text); cursor: pointer; font-size: .8rem; line-height: 1;
+  }
+  .stepper button:hover { border-color: var(--gold); }
+  .stepper .n { width: 1.4rem; text-align: center; }
+  .deck-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .9rem; }
+  .deck-name-row { display: flex; gap: .4rem; margin-bottom: .7rem; }
+  .deck-name-row input { flex: 1 1 auto; }
+  .saved-list { margin-top: 1rem; border-top: 1px solid var(--ink-line); padding-top: .8rem; }
+  .saved-row { display: flex; align-items: center; gap: .4rem; padding: .25rem 0; font-size: .85rem; }
+  .saved-row .nm { flex: 1 1 auto; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .saved-row .nm:hover { color: var(--gold); }
+  .empty-deck { color: var(--text-dim); font-size: .85rem; padding: .6rem 0; }
+  .deckrow.bad .nm { color: var(--red); text-decoration: line-through; }
+  /* cards already in the deck: animated rainbow border + badge */
+  .card.in-deck .fwrap::before { content: ""; position: absolute; inset: -4px; border-radius: 7% / 5%; z-index: 0;
+    background: linear-gradient(120deg, #ff5f9e, #ffd36b, #6bffb0, #62c8ff, #b28cff, #ff5f9e);
+    background-size: 300% 300%; animation: deckGlow 4s linear infinite; }
+  .card.in-deck .frame { z-index: 1; }
+  @keyframes deckGlow { 0% { background-position: 0% 50%; } 100% { background-position: 300% 50%; } }
+  .deck-n { position: absolute; left: 50%; bottom: .35rem; transform: translateX(-50%); z-index: 2; pointer-events: none;
+            background: linear-gradient(90deg, #ff8ac2, #ffe17a, #8affc1, #7fd3ff, #c49bff); color: #101418;
+            border-radius: 999px; padding: 0 .5rem; font: 800 .68rem/1.6 system-ui, sans-serif; white-space: nowrap; }
+  .btabs { display: flex; gap: 1.2rem; border-bottom: 1px solid var(--ink-line); margin-bottom: 1rem; }
+  .btabs button { background: none; border: none; color: var(--text-dim); font: inherit; padding: 0 0 .5rem; cursor: pointer;
+                  border-bottom: 2px solid transparent; }
+  .btabs button.active { color: var(--text); border-color: var(--gold); }
+  .stacks { display: flex; gap: .7rem; overflow-x: auto; padding-bottom: 1rem; align-items: flex-start; }
+  .stack { flex: 0 0 140px; width: 140px; }
+  .stack-h { font-size: .85rem; margin-bottom: .45rem; color: var(--text); }
+  .stack-h span { color: var(--text-dim); margin-left: .25rem; }
+  .sc { position: relative; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%; background: var(--ink-raised);
+        box-shadow: 0 0 0 1px var(--ink-line), 0 -2px 6px rgba(0,0,0,.5); cursor: pointer; }
+  .sc + .sc { margin-top: -158px; }
+  .sc img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
+  .sc:hover { box-shadow: 0 0 0 1px var(--ink-line), 0 -2px 6px rgba(0,0,0,.5), inset 0 0 0 2px var(--red); }   /* no raise: the card below stays reachable */
+  .sc.lead { box-shadow: 0 0 0 2px var(--gold); cursor: default; }
+  .sc.bad { box-shadow: 0 0 0 2px var(--red); opacity: .6; }
+  .sc .qty { top: .3rem; right: .3rem; }
+  .sc.foil::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(115deg, rgba(255,0,128,.0) 20%, rgba(255,90,170,.35) 32%, rgba(255,220,90,.35) 40%,
+                rgba(120,255,170,.35) 48%, rgba(90,200,255,.38) 56%, rgba(170,120,255,.35) 64%, rgba(255,0,128,0) 76%);
+    background-size: 250% 250%; mix-blend-mode: color-dodge; opacity: .75; animation: bkFoil 6s linear infinite; }
+  .sc-fb { height: 100%; display: grid; place-items: start center; padding: .45rem; text-align: center; font-size: .78rem;
+           border-radius: inherit; background: #c8b48a; color: #111; }
+  #hoverCard { position: fixed; z-index: 50; width: 250px; border-radius: 4.75% / 3.5%; pointer-events: none;
+               box-shadow: 0 6px 24px rgba(0,0,0,.7); }
+  #bdecklist .deckrow .nm { cursor: pointer; }
+  #bdecklist .deckrow .nm:hover { color: var(--red); }
+  #removeBad { width: 100%; margin-bottom: .6rem; border-color: var(--red); color: var(--red); }
+  .cmdr-box { border: 1px solid var(--gold); border-radius: 4px; padding: .45rem .6rem; margin-bottom: .8rem; font-size: .9rem; }
+  .cmdr-box .lbl { display: block; color: var(--text-dim); font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; }
+  .cmdr-box .ci { color: var(--gold); font: 700 .75rem system-ui, sans-serif; margin-left: .3rem; }
+  .cmdr-box { cursor: pointer; }
+  .cmdr-box img { display: block; width: 100%; max-width: 220px; margin: .35rem auto .4rem; border-radius: 4.75% / 3.5%; }
+  .pick-note { border: 1px solid var(--gold); color: var(--gold); border-radius: 6px; padding: .6rem .8rem; margin-bottom: 1rem; font-size: .9rem; }
+  .mix { display: flex; flex-wrap: wrap; gap: .25rem .7rem; font-size: .78rem; color: var(--text-dim); margin-bottom: .6rem; }
+  .mix b { color: var(--text); font-weight: 600; }
+  .mix .low b { color: #f0a35e; }
+  .sg-mini { color: var(--text-dim); font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; margin: .8rem 0 .2rem; }
+  #bsuggest { border: 1px solid var(--ink-line); border-radius: 6px; padding: .9rem 1rem 1.2rem; margin-bottom: 1.4rem; background: rgba(23,29,36,.75); }
+  .sg-head { display: flex; justify-content: space-between; align-items: baseline; }
+  .sg-head h3 { margin: 0; font-weight: 400; font-size: 1.1rem; }
+  .sg-title { margin: 1.1rem 0 .55rem; font-weight: 400; font-size: .95rem; border-bottom: 1px solid var(--ink-line); padding-bottom: .25rem; }
+  .sg-title span { color: var(--text-dim); font-size: .8rem; margin-left: .4rem; }
+  .sg-note { color: var(--text-dim); font-size: .88rem; margin: .6rem 0 0; }
+  .reason { font-size: .72rem; line-height: 1.25; color: var(--text-dim); margin-top: .3rem; }
+  @media (max-width: 860px) {
+    .builder { grid-template-columns: 1fr; }
+    .deckpanel { position: static; max-height: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+
+  /* ---- prices ---- */
+  .pr-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1.6rem; }
+  @media (max-width: 860px) { .pr-cols { grid-template-columns: 1fr; } }
+  .pr-h { font-size: 1rem; font-weight: 400; margin: 0 0 .5rem; padding-bottom: .3rem; border-bottom: 1px solid var(--ink-line); }
+  .pr-h.up { color: var(--green); } .pr-h.down { color: var(--red); }
+  .pr-row { display: grid; grid-template-columns: 42px 1fr auto; gap: .65rem; align-items: center; padding: .4rem 0;
+            border-bottom: 1px solid var(--ink-line); cursor: pointer; }
+  .pr-row:hover .pr-nm { color: var(--gold); }
+  .pr-row img, .pr-row .pr-ph { width: 42px; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%; object-fit: cover; background: var(--ink-raised); display: block; }
+  .pr-nm { font-size: .9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pr-sub { color: var(--text-dim); font-size: .76rem; }
+  .pr-num { text-align: right; font: 600 .82rem/1.35 system-ui, sans-serif; white-space: nowrap; }
+  .pr-num .up { color: var(--green); } .pr-num .down { color: var(--red); }
+  .pr-num small { display: block; color: var(--text-dim); font-weight: 400; }
+  .pr-spark { display: block; margin-top: .15rem; }
+  .pr-chart { border: 1px solid var(--ink-line); border-radius: 6px; padding: .8rem 1rem; margin-bottom: 1.4rem; background: rgba(23,29,36,.75); }
+  .pr-chart .big { font-size: 1.6rem; }
+  .pr-chart .chg { font: 600 .9rem system-ui, sans-serif; margin-left: .5rem; }
+  .pr-chart svg { width: 100%; height: 140px; display: block; margin-top: .5rem; }
+  .up { color: var(--green); } .down { color: var(--red); }
+
+  /* ---- Chocobo binder ---- */
+  .bk-spread { display: grid; grid-template-columns: 1fr 1fr; position: relative; margin: 0 0 1.5rem;
+               padding: .9rem; background: #12171d; border: 1px solid var(--ink-line); border-radius: 8px; }
+  .bk-spread:before { content: ""; position: absolute; left: 50%; top: .6rem; bottom: .6rem; width: 3px;
+                      margin-left: -1.5px; background: var(--ink-line); border-radius: 2px; }
+  .bk-page { padding: 0 .6rem; }
+  .bk-ph { display: flex; justify-content: space-between; gap: .6rem; color: var(--text-dim); font-size: .8rem; margin-bottom: .4rem; }
+  .bk-ph b { color: var(--gold); font-weight: 400; }
+  .bk-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: .45rem; }
+  .bk-pocket { position: relative; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%;
+               background: var(--ink-raised); box-shadow: 0 0 0 1px var(--ink-line); cursor: pointer; }
+  .bk-pocket.mythic { box-shadow: 0 0 0 2px #e8893a; }
+  .bk-pocket img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
+  .bk-pocket.spare { box-shadow: none; border: 1px dashed var(--ink-line); background: transparent; cursor: default;
+                     display: grid; place-items: center; color: var(--text-dim); font-size: .8rem; font-style: italic; }
+  .bk-fb { position: absolute; inset: 0; border-radius: inherit; padding: .5rem; display: flex; flex-direction: column; justify-content: space-between;
+           color: #111; font-size: .8rem; line-height: 1.25; }
+  .bk-fb small { font-size: .7rem; }
+  .bk-price { position: absolute; right: .3rem; bottom: .3rem; background: rgba(16,20,24,.88);
+              border: 1px solid var(--ink-line); border-radius: 2px; padding: 0 .3rem;
+              font: 600 .7rem/1.5 system-ui, sans-serif; pointer-events: none; }
+  body.bk-hide-price .bk-price { display: none; }
+  .bk-decks { position: absolute; left: 6%; right: 6%; top: 40%; z-index: 1; pointer-events: none;
+              background: rgba(16,20,24,.86); border: 1px solid var(--gold); border-radius: 3px;
+              color: var(--gold); text-align: center; padding: .2rem .3rem;
+              font: 700 .74rem/1.25 system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
+  .bk-decks small { display: block; color: var(--text-dim); font-weight: 600; font-size: .62rem;
+                    letter-spacing: .05em; text-transform: uppercase; }
+  .bk-decks.shared { border-color: #e8893a; color: #f0a35e; }
+  .bk-decks.shared small { color: #f0a35e; }
+  body.bk-hide-decks .bk-decks { display: none; }
+  /* foil: rainbow sheen over the art plus a FOIL tag */
+  .bk-pocket.foil { box-shadow: 0 0 0 2px #b9e4ff, 0 0 12px rgba(185,228,255,.55); }
+  .bk-pocket.foil.mythic { box-shadow: 0 0 0 2px #e8893a, 0 0 12px rgba(185,228,255,.6); }
+  .bk-pocket.foil::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(115deg, rgba(255,0,128,.0) 20%, rgba(255,90,170,.35) 32%, rgba(255,220,90,.35) 40%,
+                rgba(120,255,170,.35) 48%, rgba(90,200,255,.38) 56%, rgba(170,120,255,.35) 64%, rgba(255,0,128,0) 76%);
+    background-size: 250% 250%; mix-blend-mode: color-dodge; opacity: .75; animation: bkFoil 6s linear infinite; }
+  @keyframes bkFoil { 0% { background-position: 100% 0; } 100% { background-position: -150% 0; } }
+  .bk-foil { position: absolute; bottom: .3rem; left: .3rem; z-index: 2; pointer-events: none;
+             background: linear-gradient(90deg, #ff8ac2, #ffe17a, #8affc1, #7fd3ff, #c49bff); color: #101418;
+             border-radius: 2px; padding: 0 .3rem; font: 800 .62rem/1.5 system-ui, sans-serif; letter-spacing: .06em; }
+  .bk-qty { position: absolute; top: -.45rem; right: -.45rem; z-index: 2; background: #101418; border: 1px solid var(--gold);
+            color: var(--gold); border-radius: 999px; padding: 0 .4rem; font: 700 .76rem/1.5 system-ui, sans-serif;
+            box-shadow: 0 1px 5px rgba(0,0,0,.7); pointer-events: none; }
+  .bk-blank { display: grid; place-items: center; min-height: 12rem; margin: 0 .6rem; border: 1px dashed var(--ink-line);
+              border-radius: 6px; color: var(--text-dim); font-style: italic; font-size: .85rem; }
+  .bk-toggle { display: flex; align-items: center; gap: .4rem; color: var(--text-dim); font-size: .88rem; cursor: pointer; }
+  @media (max-width: 860px) {
+    .bk-spread { grid-template-columns: 1fr; }
+    .bk-spread:before { display: none; }
+    .bk-page + .bk-page, .bk-page + .bk-blank { margin-top: 1rem; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Card catalog</h1>
+  <p class="tally"><b id="shown">0</b> cards shown &middot; <b id="copies">0</b> copies &middot; <b id="value">$0</b> at lowest listed price</p>
+  <p class="asof">Card data, images and prices from Scryfall &middot; built __ASOF__</p>
+  <nav class="modes">
+    <button class="mode active" data-mode="collection" type="button">Collection</button>
+    <button class="mode" data-mode="decks" type="button">My decks</button>
+    <button class="mode" data-mode="builder" type="button">Build a deck</button>
+    <button class="mode" data-mode="binder" type="button">Chocobo Binder</button>
+    <button class="mode" data-mode="prices" type="button">Prices</button>
+  </nav>
+</header>
+
+<div class="controls" id="collectionControls">
+  <div class="controls-inner">
+    <input type="search" id="q" placeholder='Search words, e.g. enchantment token, "draw a card", t:aura o:flying' autocomplete="off">
+    <div class="pips" id="pips"></div>
+    <select id="ctype"><option value="">Any type</option></select>
+    <select id="rarity"><option value="">Any rarity</option></select>
+    <select id="format">
+      <option value="">Any format</option>
+      <option value="std">Standard legal</option>
+      <option value="mod">Modern legal</option>
+    </select>
+    <select id="set"><option value="">Any set</option></select>
+    <select id="phys"><option value="">Any physical section</option></select>
+    <select id="sort">
+      <option value="color">Sort: colour, then name</option>
+      <option value="name">Sort: name</option>
+      <option value="mv">Sort: mana value, low to high</option>
+      <option value="mvdesc">Sort: mana value, high to low</option>
+      <option value="price">Sort: price, high to low</option>
+      <option value="qty">Sort: most copies</option>
+      <option value="set">Sort: set</option>
+    </select>
+    <div class="spacer"></div>
+    <button class="reset" id="reset" type="button">Clear filters</button>
+  </div>
+</div>
+
+<div class="controls" id="decksControls" hidden>
+  <div class="controls-inner">
+    <select id="deckPicker"></select>
+  </div>
+</div>
+
+<div class="controls" id="binderControls" hidden>
+  <div class="controls-inner">
+    <select id="bkJump"><option value="">Jump to&hellip;</option></select>
+    <label class="bk-toggle"><input type="checkbox" id="bkPrice" checked> Show prices</label>
+    <label class="bk-toggle"><input type="checkbox" id="bkDecks" checked> Show decks</label>
+  </div>
+</div>
+
+<div class="controls" id="pricesControls" hidden>
+  <div class="controls-inner">
+    <select id="prPeriod" title="Compare with">
+      <option value="1">Since yesterday</option>
+      <option value="7" selected>Past 7 days</option>
+      <option value="30">Past 30 days</option>
+      <option value="90">Past 90 days</option>
+      <option value="0">Since tracking began</option>
+    </select>
+    <select id="prSort" title="Rank by">
+      <option value="pct">Rank by % change</option>
+      <option value="usd">Rank by $ change per card</option>
+      <option value="val">Rank by $ change &times; your copies</option>
+    </select>
+    <select id="prMin" title="Only cards worth at least">
+      <option value="0.5">Cards worth $0.50+</option>
+      <option value="1" selected>Cards worth $1+</option>
+      <option value="5">Cards worth $5+</option>
+      <option value="0">All cards</option>
+    </select>
+    <input type="search" id="prQ" placeholder="Find a card&hellip;" autocomplete="off">
+  </div>
+</div>
+
+<div class="controls" id="builderControls" hidden>
+  <div class="controls-inner">
+    <select id="bfmt" title="Format">
+      <option value="">Any format</option>
+      <option value="cmd">Commander</option>
+      <option value="std">Standard</option>
+      <option value="mod">Modern</option>
+    </select>
+    <button class="btn primary" id="bcmdrBtn" type="button" hidden>Choose commander</button>
+    <input type="search" id="bq" placeholder='Search to add cards, e.g. enchantment token' autocomplete="off">
+    <div class="pips" id="bpips"></div>
+    <select id="btype"><option value="">Any type</option></select>
+    <select id="brarity"><option value="">Any rarity</option></select>
+    <div class="spacer"></div>
+    <button class="reset" id="breset" type="button">Clear filters</button>
+  </div>
+</div>
+
+<main>
+
+  <section id="view-collection">
+    <div class="grid" id="grid"></div>
+    <div id="sentinel"></div>
+    <div class="empty" id="empty" hidden>
+      <b>Nothing matches those filters.</b>
+      Try clearing one of them, or search a different word.
+    </div>
+  </section>
+
+  <section id="view-decks" hidden>
+    <div class="deck-head">
+      <h2 id="deckName"></h2>
+      <p id="deckBlurb"></p>
+      <div class="deck-info" id="deckInfo"></div>
+    </div>
+    <div id="deckBody"></div>
+  </section>
+
+  <section id="view-builder" hidden>
+    <div class="builder">
+      <div>
+        <div class="btabs">
+          <button type="button" id="tabAdd" class="active">Add cards</button>
+          <button type="button" id="tabDeck">Deck grid <span id="tabDeckN"></span></button>
+        </div>
+        <div id="bdeckgrid" hidden></div>
+        <div class="pick-note" id="bsharedNote" hidden></div>
+        <div class="pick-note" id="bpickNote" hidden>Pick your commander: these are the legendary creatures (and other commander-eligible cards) you own. Click one to make it your commander. Search, colour and type filters still work.</div>
+        <div id="bsuggest" hidden></div>
+        <div class="grid small" id="bgrid"></div>
+        <div id="bsentinel"></div>
+      </div>
+      <div class="deckpanel">
+        <div class="deck-name-row">
+          <input type="text" id="deckTitle" placeholder="Untitled deck" value="Untitled deck">
+        </div>
+        <div class="cmdr-box" id="bcmdrBox" hidden></div>
+        <h3>Deck list</h3>
+        <div class="count" id="bcount">0 cards</div>
+        <div class="mix" id="bmix"></div>
+        <button class="btn danger" id="removeBad" type="button" hidden></button>
+        <div id="bdecklist"></div>
+        <div id="bbasics"></div>
+        <div class="deck-actions">
+          <button class="btn primary" id="suggestBtn" type="button">Suggest cards</button>
+          <button class="btn" id="starterBtn" type="button">Add a starter base</button>
+        </div>
+        <div class="deck-actions">
+          <button class="btn primary" id="saveDeck" type="button">Save</button>
+          <button class="btn" id="shareDeck" type="button">Share</button>
+          <button class="btn" id="exportDeck" type="button">Copy list</button>
+          <button class="btn" id="excelDeck" type="button">Export for Excel</button>
+          <button class="btn danger" id="clearDeck" type="button">Clear</button>
+        </div>
+        <div class="saved-list" id="savedList"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-prices" hidden>
+    <div class="deck-head">
+      <h2>Prices</h2>
+      <p id="prBlurb"></p>
+    </div>
+    <div id="prChart"></div>
+    <div id="prBody"></div>
+  </section>
+
+  <section id="view-binder" hidden>
+    <div class="deck-head">
+      <h2>Chocobo Binder</h2>
+      <p id="bkBlurb"></p>
+    </div>
+    <div id="bkBody"></div>
+  </section>
+
+</main>
+
+<img id="hoverCard" alt="" hidden>
+<dialog id="detail">
+  <button class="close" id="closeDetail" aria-label="Close">&times;</button>
+  <div class="sheet" id="sheet"></div>
+</dialog>
+
+<script>
+const CARDS = __DATA__;
+const DECKS = __DECKS__;
+const BINDER = __BINDER__;
+const BASIC_ART = __BASICS__;   // full-art foil basic land pictures for the deck builder
+const STORE_KEY = 'mtgDeckBuilder_v1';
+
+const PIPS = [["White","W"],["Blue","U"],["Black","B"],["Red","R"],["Green","G"],
+              ["Multicolor","M"],["Multicolor Hybrid","H"],["Colorless","C"]];
+
+const el = id => document.getElementById(id);
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+/* ============================== mode switching ============================== */
+const modeButtons = [...document.querySelectorAll('.mode')];
+function setMode(mode) {
+  modeButtons.forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  el('collectionControls').hidden = mode !== 'collection';
+  el('decksControls').hidden = mode !== 'decks';
+  el('builderControls').hidden = mode !== 'builder';
+  el('binderControls').hidden = mode !== 'binder';
+  el('pricesControls').hidden = mode !== 'prices';
+  el('view-prices').hidden = mode !== 'prices';
+  el('view-collection').hidden = mode !== 'collection';
+  el('view-decks').hidden = mode !== 'decks';
+  el('view-builder').hidden = mode !== 'builder';
+  el('view-binder').hidden = mode !== 'binder';
+  if (mode === 'decks' && !decksBuilt) buildDeckPicker();
+  if (mode === 'builder' && !builderBuilt) initBuilder();
+  if (mode === 'binder' && !binderBuilt) initBinder();
+  if (mode === 'prices' && !pricesBuilt) initPrices();
+}
+modeButtons.forEach(b => b.onclick = () => setMode(b.dataset.mode));
+
+/* ============================== shared card figure ============================== */
+// cards in the Chocobo Binder get a gold border in the Collection tab
+let _binderIdx = null;
+function inBinder(c) {
+  if (typeof BINDER === 'undefined' || !BINDER || !BINDER.cards) return false;
+  if (!_binderIdx) {
+    const norm = x => String(x).trim().replace(/^0+/, '').toLowerCase();
+    const byName = {}, total = {};
+    BINDER.cards.forEach(b => {
+      const e = byName[b.n] || (byName[b.n] = { q: 0, keys: new Set() });
+      e.q += b.q;
+      String(b.cn || '').split(',').forEach(n => e.keys.add(String(b.s).toLowerCase() + ' ' + norm(n)));
+    });
+    CARDS.forEach(x => { total[x.n] = (total[x.n] || 0) + x.q; });
+    _binderIdx = { byName, total, norm };
+  }
+  const e = _binderIdx.byName[c.n];
+  if (!e) return false;
+  // every copy of this card is in the binder (e.g. both printings share a pocket)
+  if (_binderIdx.total[c.n] <= e.q) return true;
+  return e.keys.has(String(c.s).toLowerCase() + ' ' + _binderIdx.norm(String(c.cn).split(',')[0]));
+}
+// deck view: where a card sits in the Chocobo Binder, by name (front face also matches)
+let _spotIdx = null;
+function binderSpot(name) {
+  if (typeof BINDER === 'undefined' || !BINDER || !BINDER.pages) return null;
+  const front = x => String(x).split(' // ')[0].trim().toLowerCase();
+  if (!_spotIdx) {
+    _spotIdx = {};
+    BINDER.pages.forEach(pg => pg.s.forEach((i, k) => {
+      if (i < 0) return;
+      const b = BINDER.cards[i], key = front(b.n);
+      if (!_spotIdx[key]) _spotIdx[key] = { pg: pg.pg, pk: k + 1, q: b.q };
+    }));
+  }
+  return _spotIdx[front(name)] || null;
+}
+// sharper art: Scryfall 'large' scans for high-density screens
+function hiRes(u) {
+  return String(u || '').replace('/normal/', '/large/').replace('/small/', '/large/').replace(/version=(normal|small)/, 'version=large');
+}
+function cardFigure(c, { qtyBadge = true, onClick, small = false, binderMark = false, binderSpotMark = false } = {}) {
+  const fig = document.createElement('figure');
+  fig.className = 'card'; fig.tabIndex = 0;
+  if (binderMark && inBinder(c)) { fig.classList.add('in-binder'); fig.title = c.n + ' \u2014 in the Chocobo Binder'; }
+  const spot = binderSpotMark ? binderSpot(c.n) : null;
+  if (spot) { fig.classList.add('in-binder'); fig.title = `${c.n} \u2014 in the Chocobo Binder, page ${spot.pg} pocket ${spot.pk}`; }
+  const src = c.i || c.th;
+  fig.innerHTML = `
+    ${small ? '' : `<span class="nm-top" title="${esc(c.n)}">${esc(c.n)}</span>`}
+    <div class="fwrap"><div class="frame">
+      ${src ? `<img loading="lazy" decoding="async" alt="${esc(c.n)}" src="${esc(src)}"
+                    srcset="${esc(src)} 488w, ${esc(hiRes(src))} 672w" sizes="(max-width: 640px) 46vw, 260px">`
+            : `<div class="noimg">${esc(c.n)}<br><small>no image on file</small></div>`}
+    </div>${(qtyBadge && c.q > 1) ? `<span class="qty">${c.q}&times;</span>` : ''}</div>
+    ${small ? '' : `<figcaption class="meta">
+      <span class="sub">${esc(c.s)} &middot; #${esc(c.cn)} &middot; ${esc(c.r)}${c.p ? ' &middot; $' + c.p.toFixed(2) : ''}</span>
+      ${spot ? `<span class="bspot">\u2605 Binder p.${spot.pg} #${spot.pk}</span>` : ''}
+    </figcaption>`}`;
+  if (onClick) {
+    fig.onclick = onClick;
+    fig.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } };
+  }
+  return fig;
+}
+
+const dlg = el('detail');
+function openDetail(c) {
+  el('sheet').innerHTML = `
+    <div>${c.i ? `<img alt="${esc(c.n)}" src="${esc(c.i)}">` : ''}</div>
+    <div>
+      <h2>${esc(c.n)}</h2>
+      <p class="sub">${esc(c.t || '')}</p>
+      <dl>
+        <dt>Mana</dt><dd>${esc(c.m || '—')}${/\bLand\b/.test(c.t || '') && !c.m ? '' : ` &middot; mana value ${manaValue(c)}`}</dd>
+        <dt>Printing</dt><dd>${esc(c.s)} #${esc(c.cn)} &middot; ${esc(c.r)}</dd>
+        <dt>Copies</dt><dd>${c.q}</dd>
+        <dt>Price</dt><dd>${c.p ? '$' + c.p.toFixed(2) + ' each' : 'not listed'}</dd>
+        ${c.fo ? `<dt>Foil</dt><dd>${c.fo === c.q ? (c.q > 1 ? 'all ' + c.q + ' copies' : 'yes') : c.fo + ' of ' + c.q + ' copies'}</dd>` : ''}
+        ${c.dk && c.dk.length ? `<dt>In decks</dt><dd>${esc(c.dk.join(', '))}${c.sh ? ' \u2014 one copy, shared' : (c.dk.length > 1 ? ' \u2014 a separate copy in each' : '')}</dd>` : ''}
+        <dt>Legal in</dt><dd>${[c.std && 'Standard', c.mod && 'Modern'].filter(Boolean).join(', ') || 'neither Standard nor Modern'}</dd>
+      </dl>
+      ${c.o ? `<div class="rules">${esc(c.o)}</div>` : ''}
+    </div>`;
+  dlg.showModal();
+}
+el('closeDetail').onclick = () => dlg.close();
+dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+
+/* ============================== collection view ============================== */
+const grid = el('grid');
+const state = { q:'', colors:new Set(), ctype:'', rarity:'', format:'', set:'', phys:'', sort:'color' };
+let view = [], drawn = 0;
+const PAGE_SIZE = 60;
+
+const pipWrap = el('pips');
+PIPS.forEach(([name, letter]) => {
+  const b = document.createElement('button');
+  b.className = 'pip'; b.type = 'button';
+  b.dataset.c = name; b.setAttribute('aria-pressed', 'false'); b.title = name;
+  b.innerHTML = `<span>${letter}</span>`;
+  b.onclick = () => {
+    state.colors.has(name) ? state.colors.delete(name) : state.colors.add(name);
+    b.setAttribute('aria-pressed', state.colors.has(name));
+    apply();
+  };
+  pipWrap.appendChild(b);
+});
+
+const fillSelect = (sel, values) => values.forEach(v => {
+  const o = document.createElement('option'); o.value = v; o.textContent = v; sel.appendChild(o);
+});
+// rarities in the order Common, Uncommon, Rare, Mythic, then anything else (Special, Bonus...)
+const RARITY_ORDER = ['Common', 'Uncommon', 'Rare', 'Mythic'];
+const byRarity = (a, b) => {
+  const ia = RARITY_ORDER.indexOf(a), ib = RARITY_ORDER.indexOf(b);
+  return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+};
+fillSelect(el('rarity'), [...new Set(CARDS.map(c => c.r))].filter(Boolean).sort(byRarity));
+fillSelect(el('set'),    [...new Set(CARDS.map(c => c.s))].filter(Boolean).sort());
+fillSelect(el('phys'),   ['FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FDN','Other','Casual','Lands','Colorless']);
+
+/* ---- smart search ----
+   - every word must match somewhere (name, type line or rules text), in any order
+   - plurals match singulars: "tokens" finds "token", "enchantments" finds "Enchantment"
+   - "quoted phrases" match exactly
+   - field prefixes: t:aura (type line), o:flying (rules text), n:yuna (name)
+   - a leading minus excludes: -creature                                              */
+function parseQuery(raw) {
+  const terms = [];
+  const re = /(-?)(?:(t|o|n):)?(?:"([^"]+)"|(\S+))/gi;
+  let m;
+  while ((m = re.exec(raw || '')) !== null) {
+    const text = (m[3] || m[4] || '').toLowerCase();
+    if (!text) continue;
+    terms.push({ neg: m[1] === '-', field: (m[2] || '').toLowerCase(), text, phrase: !!m[3] });
+  }
+  return terms;
+}
+// renamed keywords: old wording still finds the new Oracle text (and vice versa)
+const SYNONYMS = [['totem armor', 'umbra armor'], ['totem', 'umbra armor']];
+function synonymsOf(word) {
+  const v = [word];
+  SYNONYMS.forEach(([a, b]) => {
+    if (word.includes(a)) v.push(word.replace(a, b));
+    else if (word.includes(b)) v.push(word.replace(b, a));
+  });
+  return v;
+}
+function variants(word) {
+  const v = synonymsOf(word);
+  if (word.length > 3 && word.endsWith('ies')) v.push(word.slice(0, -3) + 'y');
+  if (word.length > 3 && word.endsWith('es'))  v.push(word.slice(0, -2));
+  if (word.length > 2 && word.endsWith('s'))   v.push(word.slice(0, -1));
+  return v;
+}
+function haystack(c, field) {
+  if (field === 't') return (c.t || '').toLowerCase();
+  if (field === 'o') return (c.o || '').toLowerCase();
+  if (field === 'n') return c.n.toLowerCase();
+  return (c.n + '\n' + (c.t || '') + '\n' + (c.o || '')).toLowerCase();
+}
+function printKeys(c) {
+  if (!c._pk) {
+    const s = new Set();
+    String(c.cn || '').split(',').forEach(n => s.add(n.trim().replace(/^0+/, '').toLowerCase()));
+    s.add((c.s || '').toLowerCase());
+    (c.sk || []).forEach(k => k.split(' ').forEach(x => s.add(x)));
+    c._pk = s;
+  }
+  return c._pk;
+}
+function matches(c, terms) {
+  for (const term of terms) {
+    const hay = haystack(c, term.field);
+    const alts = term.phrase ? synonymsOf(term.text) : variants(term.text);
+    let hit = alts.some(v => hay.includes(v));
+    // set code / collector number search; also finds other printings of the same card (FRA 277 shows FRA 318)
+    if (!hit && !term.field && !term.phrase && printKeys(c).has(term.text.replace(/^0+/, ''))) hit = true;
+    if (term.neg ? hit : !hit) return false;
+  }
+  return true;
+}
+const TYPE_WORDS = ['Creature','Enchantment','Aura','Artifact','Equipment','Instant','Sorcery',
+                    'Land','Planeswalker','Saga','Legendary','Vehicle','Battle'];
+function typeOptions(sel) {
+  TYPE_WORDS.filter(w => CARDS.some(c => (c.t || '').includes(w)))
+            .forEach(w => { const o = document.createElement('option'); o.value = w; o.textContent = w; sel.appendChild(o); });
+}
+typeOptions(el('ctype'));
+
+/* mana value: Scryfall's number when the card matched, otherwise worked out from
+   the mana cost ({3}{G}{G} = 5, {X} = 0, hybrid / Phyrexian = 1; front face only) */
+function manaValue(c) {
+  if (c._mv === undefined) {
+    if (typeof c.mv === 'number') c._mv = c.mv;
+    else {
+      const front = String(c.m || '').split('//')[0];
+      c._mv = (front.match(/\{[^}]+\}/g) || []).reduce((sum, sym) => {
+        const s = sym.slice(1, -1).toUpperCase();
+        if (/^\d+$/.test(s)) return sum + parseInt(s, 10);
+        if (s === 'X' || s === 'Y' || s === 'Z') return sum;
+        const two = s.match(/^2\//);   // {2/W} counts as 2
+        return sum + (two ? 2 : 1);
+      }, 0);
+    }
+  }
+  return c._mv;
+}
+const isLand = c => /\bLand\b/.test(c.t || '') && !/\/\//.test(c.t || '') ? 1 : 0;
+
+function apply() {
+  const terms = parseQuery(state.q);
+  view = CARDS.filter(c => {
+    if (state.colors.size && !state.colors.has(c.c)) return false;
+    if (state.rarity && c.r !== state.rarity) return false;
+    if (state.set && c.s !== state.set) return false;
+    if (state.phys && !(c.ph || []).includes(state.phys)) return false;
+    if (state.format === 'std' && !c.std) return false;
+    if (state.format === 'mod' && !c.mod) return false;
+    if (state.ctype && !(c.t || '').includes(state.ctype)) return false;
+    if (terms.length && !matches(c, terms)) return false;
+    return true;
+  });
+
+  const cmp = {
+    name:  (a,b) => a.n.localeCompare(b.n),
+    price: (a,b) => (b.p ?? -1) - (a.p ?? -1),
+    qty:   (a,b) => b.q - a.q || a.n.localeCompare(b.n),
+    set:   (a,b) => a.s.localeCompare(b.s) || a.n.localeCompare(b.n),
+    // lands go last; ties keep the colour-then-name order
+    mv:     (a,b) => isLand(a) - isLand(b) || manaValue(a) - manaValue(b),
+    mvdesc: (a,b) => isLand(a) - isLand(b) || manaValue(b) - manaValue(a),
+    color: null,
+  }[state.sort];
+  if (cmp) view.sort(cmp);
+
+  el('shown').textContent  = view.length.toLocaleString();
+  el('copies').textContent = view.reduce((s,c) => s + c.q, 0).toLocaleString();
+  const worth = view.reduce((s,c) => s + (c.p || 0) * c.q, 0);
+  el('value').textContent  = '$' + worth.toLocaleString(undefined, {maximumFractionDigits:0});
+  el('empty').hidden = view.length > 0;
+
+  grid.innerHTML = ''; drawn = 0;
+  draw();
+}
+
+function draw() {
+  const slice = view.slice(drawn, drawn + PAGE_SIZE);
+  const frag = document.createDocumentFragment();
+  slice.forEach(c => frag.appendChild(cardFigure(c, { onClick: () => openDetail(c), binderMark: true })));
+  grid.appendChild(frag);
+  drawn += slice.length;
+}
+
+new IntersectionObserver(entries => {
+  if (entries[0].isIntersecting && drawn < view.length) draw();
+}, { rootMargin: '600px' }).observe(el('sentinel'));
+
+let t;
+el('q').oninput = e => { state.q = e.target.value; clearTimeout(t); t = setTimeout(apply, 140); };
+['ctype','rarity','format','set','phys','sort'].forEach(id => el(id).onchange = e => { state[id] = e.target.value; apply(); });
+el('reset').onclick = () => {
+  state.q = ''; state.colors.clear(); state.ctype = state.rarity = state.format = state.set = state.phys = ''; state.sort = 'color';
+  el('q').value = ''; ['ctype','rarity','format','set','phys'].forEach(id => el(id).value = '');
+  el('sort').value = 'color';
+  [...pipWrap.children].forEach(b => b.setAttribute('aria-pressed', 'false'));
+  apply();
+};
+apply();
+
+/* ============================== deck viewer ============================== */
+let decksBuilt = false;
+function buildDeckPicker() {
+  decksBuilt = true;
+  const picker = el('deckPicker');
+  DECKS.forEach((d, i) => {
+    const o = document.createElement('option');
+    o.value = i; o.textContent = `${d.sheet} \u2014 ${d.name}`;
+    picker.appendChild(o);
+  });
+  picker.onchange = () => renderDeck(DECKS[picker.value]);
+  if (DECKS.length) renderDeck(DECKS[0]);
+  else el('deckBody').innerHTML = '<div class="empty"><b>No deck tabs found.</b></div>';
+}
+
+function renderDeck(deck) {
+  el('deckName').textContent = deck.name;
+  el('deckBlurb').textContent = deck.blurb || '';
+  const infoKeys = Object.keys(deck.info || {});
+  el('deckInfo').innerHTML = infoKeys
+    .filter(k => k !== 'Name')
+    .map(k => `<b>${esc(k)}:</b> ${esc(deck.info[k])}`)
+    .join(' &middot; ');
+
+  const body = el('deckBody');
+  body.innerHTML = '';
+
+  const bySection = new Map();
+  deck.main.forEach(c => {
+    const key = c.section || 'Other';
+    if (!bySection.has(key)) bySection.set(key, []);
+    bySection.get(key).push(c);
+  });
+
+  const total = deck.main.reduce((s, c) => s + c.q, 0);
+  const h = document.createElement('p');
+  h.className = 'deck-info';
+  h.innerHTML = `<b>${total}</b> main deck cards`;
+  body.appendChild(h);
+
+  bySection.forEach((cards, section) => {
+    const title = document.createElement('h3');
+    title.className = 'section-title';
+    title.textContent = `${section} (${cards.reduce((s,c)=>s+c.q,0)})`;
+    body.appendChild(title);
+    const g = document.createElement('div');
+    g.className = 'grid small';
+    cards.forEach(c => g.appendChild(cardFigure(c, { onClick: () => openDetail(c), binderSpotMark: true })));
+    body.appendChild(g);
+  });
+
+  if (deck.side.length) {
+    const title = document.createElement('h3');
+    title.className = 'section-title';
+    title.textContent = `Sideboard (${deck.side.reduce((s,c)=>s+c.q,0)})`;
+    body.appendChild(title);
+    const g = document.createElement('div');
+    g.className = 'grid small';
+    deck.side.forEach(c => g.appendChild(cardFigure(c, { onClick: () => openDetail(c), binderSpotMark: true })));
+    body.appendChild(g);
+  }
+}
+
+/* ============================== deck builder ============================== */
+let builderBuilt = false;
+let bview = [];
+let bdrawn = 0;
+const bstate = { q:'', colors:new Set(), btype:'', brarity:'' };
+let currentDeck = {};      // name -> qty (the commander is kept separately)
+let deckFmt = '';          // '', 'cmd', 'std', 'mod'
+let commander = '';        // card name
+let pickingCmdr = false;   // grid shows commander candidates instead of deck cards
+let deckTab = false;       // left side shows the deck as columns by mana value
+let savedDecks = {};       // title -> {fmt, cmdr, cards:{name:qty}}
+
+const BASICS = ['Plains','Island','Swamp','Mountain','Forest','Wastes'];
+const BASIC_CI = { Plains:'W', Island:'U', Swamp:'B', Mountain:'R', Forest:'G', Wastes:'' };
+const FMT_NAME = { cmd:'Commander', std:'Standard', mod:'Modern' };
+// one entry per card name, copies summed over every printing you own
+const BCARDS = (() => {
+  const m = new Map();
+  CARDS.forEach(c => {
+    const e = m.get(c.n);
+    if (e) { e.q += c.q; if (!e.i && c.i) { e.i = c.i; e.th = c.th; } }
+    else m.set(c.n, { ...c });
+  });
+  return [...m.values()].sort((a, b) => a.n.localeCompare(b.n));
+})();
+const BYNAME = new Map(BCARDS.map(c => [c.n, c]));
+const frontType = c => String(c.t || '').split('//')[0];
+const isBasic = n => BASICS.includes(n) || /^Snow-Covered /.test(n);
+const canLead = c => (/\bLegendary\b/.test(frontType(c)) && /\bCreature\b/.test(frontType(c))) || /can be your commander/i.test(c.o || '');
+const anyNumber = c => /a deck can have any number of cards named/i.test(c.o || '');
+
+function deckColors() {
+  if (deckFmt === 'cmd') return commander ? ((BYNAME.get(commander) || {}).ci || '') : null;
+  const s = new Set();
+  Object.keys(currentDeck).forEach(n => { const c = BYNAME.get(n); if (c) [...String(c.ci || '')].forEach(x => s.add(x)); });
+  return s.size ? [...s].join('') : null;
+}
+function ciOk(c) {
+  if (deckFmt !== 'cmd' || !commander) return true;
+  const allowed = (BYNAME.get(commander) || {}).ci || '';
+  return [...String(c.ci || '')].every(x => allowed.includes(x));
+}
+function legal(c) {
+  if (deckFmt === 'std') return !!c.std;
+  if (deckFmt === 'mod') return !!c.mod;
+  if (deckFmt === 'cmd') return !!c.cmd && ciOk(c);
+  return true;
+}
+function basicOk(n) {
+  if (deckFmt !== 'cmd' || !commander) return true;
+  const allowed = (BYNAME.get(commander) || {}).ci || '';
+  return n === 'Wastes' || /^Snow-Covered Wastes/.test(n) ? true : [...(BASIC_CI[n.replace(/^Snow-Covered /, '')] || '')].every(x => allowed.includes(x));
+}
+function allowedInDeck(n) {
+  if (isBasic(n)) return basicOk(n);
+  const c = BYNAME.get(n);
+  return !!c && legal(c) && n !== commander;
+}
+function removeNotAllowed() {
+  const bad = Object.keys(currentDeck).filter(n => !allowedInDeck(n));
+  if (!bad.length) return;
+  if (!confirm(`Remove ${bad.length} card${bad.length === 1 ? '' : 's'} that aren't allowed?\n\n${bad.join('\n')}`)) return;
+  bad.forEach(n => delete currentDeck[n]);
+  refreshBuilder();
+}
+function capFor(c) {
+  const owned = c.q || 1;
+  if (anyNumber(c)) return owned;
+  if (deckFmt === 'cmd') return 1;
+  if (deckFmt === 'std' || deckFmt === 'mod') return Math.min(owned, 4);
+  return owned;
+}
+
+/* ---- what a card does in a deck (rough, from its rules text) ---- */
+function roles(c) {
+  if (!c) return [];
+  const t = frontType(c), o = (c.o || '').toLowerCase(), r = [];
+  if (/\bLand\b/.test(t)) return ['land'];
+  const mv = manaValue(c);
+  if ((/\{t\}: add /.test(o) && mv <= 4) ||
+      /search your library for (up to (one|two|three) )?(a |an |two )?(basic )?(land|forest|plains|island|swamp|mountain)/.test(o) ||
+      /put (a|up to \w+) land cards? [^.]*onto the battlefield/.test(o)) r.push('ramp');
+  if (/draws? (a|two|three|four|x|that many|\w+) cards?|draw cards equal/.test(o)) r.push('draw');
+  if (/(destroy|exile) all |each creature gets -|deals \w+ damage to each creature|return all (nonland|creatures)|destroy each /.test(o)) r.push('wipe');
+  else if (/(destroy|exile) (target|up to one target|another target) |counter target |return target (creature|nonland permanent|permanent)[^.]*to its owner's hand|deals \w+ damage to (target creature|any target|target permanent)|target creature gets -\d|fights? (target|another target|up to one target)/.test(o)) r.push('removal');
+  if (/(hexproof|indestructible|protection from|phases? out|shroud)/.test(o) && /(Instant|Equipment|Sorcery)/.test(t)) r.push('protect');
+  return r;
+}
+const ROLE_NAME = { land:'Lands', ramp:'Ramp', draw:'Card draw', removal:'Removal', wipe:'Board wipes', protect:'Protection' };
+const CMD_TARGET = { land:37, ramp:10, draw:10, removal:8, wipe:2, protect:2 };
+
+/* ---- no-brainer staples: picked only from cards you own ---- */
+const STAPLES = {
+  ramp: ['Sol Ring','Arcane Signet',"Commander's Sphere",'Fellwar Stone','Mind Stone','Chromatic Lantern','Thought Vessel',
+         "Wayfarer's Bauble",'Everflowing Chalice','Coalition Relic','Gilded Lotus','Timeless Lotus','Birds of Paradise',
+         'Llanowar Elves','Elvish Mystic','Fyndhorn Elves','Delighted Halfling','Lotus Cobra','Cultivate',"Kodama's Reach",
+         'Farseek',"Nature's Lore",'Three Visits','Rampant Growth','Skyshroud Claim','Explosive Vegetation',
+         'Sakura-Tribe Elder','Wood Elves','Utopia Sprawl','Smothering Tithe','Bloom Tender','Paradise Druid'],
+  draw: ['Rhystic Study','Mystic Remora','Phyrexian Arena','Sylvan Library',"Night's Whisper",'Sign in Blood','Harmonize',
+         'Beast Whisperer','Guardian Project','Skullclamp','The Great Henge','Esper Sentinel','Brainstorm','Ponder',
+         'Preordain','Fact or Fiction','Read the Bones','Toski, Bearer of Secrets',"Garruk's Uprising",'Mulldrifter',
+         'Kindred Discovery','Return of the Wildspeaker','Deep Analysis','Pull from Tomorrow','Shamanic Revelation',
+         'Tamiyo\'s Safekeeping','Welcome to . . . // Jurassic Park'],
+  removal: ['Swords to Plowshares','Path to Exile','Beast Within','Generous Gift','Chaos Warp','Anguished Unmaking',
+            "Assassin's Trophy",'Infernal Grasp','Go for the Throat','Feed the Swarm','Rapid Hybridization','Pongify',
+            'Counterspell','Arcane Denial','Swan Song','Negate',"Dovin's Veto",'Mana Drain','Lightning Bolt','Abrade',
+            "Nature's Claim",'Despark','Vindicate','Mortify','Putrefy','Void Rend','Stroke of Midnight','Reality Shift',
+            'Fateful Absence','Bitter Triumph','Heartless Act','Doom Blade','Murder','Mortality Spear','Casualties of War',
+            'Assassinate','Rip Apart','Prismari Command','Quandrix Command','Witherbloom Command','Decisive Denial'],
+  wipe: ['Toxic Deluge','Blasphemous Act','Wrath of God','Damnation','Austere Command','Cyclonic Rift','Farewell',
+         'Sunfall','Supreme Verdict','Vanquish the Horde','Culling Ritual','Evacuation','Hour of Devastation',
+         'Tragic Arrogance','Day of Judgment','Kindred Dominance'],
+  protect: ['Heroic Intervention','Lightning Greaves','Swiftfoot Boots',"Teferi's Protection",'Flawless Maneuver',
+            'Boros Charm',"Tyvar's Stand",'Snakeskin Veil','Deflecting Swat',"Akroma's Will",'Clever Concealment',
+            'Wrap in Vigor','Golden Argosy'],
+  land: ['Command Tower','Exotic Orchard','Path of Ancestry','Reflecting Pool','Fabled Passage','Evolving Wilds',
+         'Terramorphic Expanse','City of Brass','Mana Confluence','Command Beacon','Reliquary Tower',"Rogue's Passage",
+         'Myriad Landscape','Ancient Ziggurat','Secluded Courtyard','Unclaimed Territory','Cavern of Souls',
+         'Plaza of Heroes','Multiversal Passage','Spire of Industry','Arcane Sanctum','Opulent Palace','Crumbling Necropolis',
+         'Savage Lands','Seaside Citadel','Jungle Shrine','Nomad Outpost','Mystic Monastery','Sandsteppe Citadel','Frontier Bivouac'],
+};
+const STAPLE_RE = { ramp: /^(Talisman of |.+ Signet$|.+ Locket$)/, land: /^Thriving / };
+function ownedStaples(cat) {
+  const out = [], seen = new Set();
+  const take = c => { if (c && !seen.has(c.n) && legal(c) && c.n !== commander) { seen.add(c.n); out.push(c); } };
+  STAPLES[cat].forEach(n => take(BYNAME.get(n)));
+  if (STAPLE_RE[cat]) BCARDS.forEach(c => { if (STAPLE_RE[cat].test(c.n)) take(c); });
+  if (cat === 'land') {
+    // on-colour dual / tri lands you own
+    const cols = deckColors();
+    if (cols && cols.length >= 2) BCARDS.forEach(c => {
+      if (/\bLand\b/.test(frontType(c)) && !isBasic(c.n) && String(c.ci || '').length >= 2
+          && [...c.ci].every(x => cols.includes(x))) take(c);
+    });
+  }
+  // only colours the deck can play: the commander's colour identity in Commander,
+  // otherwise the colours of the cards already in the deck (colourless only until you add some)
+  if (deckFmt === 'cmd' && !commander) return [];
+  const cols = deckColors() || '';
+  return out.filter(c => [...String(c.ci || '')].every(x => cols.includes(x)));
+}
+
+/* ---- synergy: themes and creature types the chosen cards share ---- */
+const THEMES = [
+  ['tokens', /create[^.]*token/], ['+1/+1 counters', /\+1\/\+1 counter/], ['lifegain', /gains? [^.]*life|lifelink/],
+  ['sacrifice', /sacrifices? (a|another|an)\b/], ['graveyard', /from (your|a) graveyard|\bmill/],
+  ['landfall', /landfall|whenever a land (you control )?enters/], ['artifacts', /\bartifacts?\b/],
+  ['enchantments', /\benchantments?\b/], ['equipment', /\bequip/], ['spells', /instant or sorcery/],
+  ['flying', /\bflying\b/], ['legends', /\blegendary\b/], ['blink', /exile [^.]*return [^.]*to the battlefield/],
+  ['proliferate', /proliferate/], ['draw triggers', /whenever you draw/], ['attacking', /whenever [^.]* attacks/],
+  ['mana', /add (one mana of any color|\{[wubrgc]\}\{)/], ['planeswalkers', /planeswalker|loyalty/],
+];
+function subtypes(c) {
+  const t = frontType(c); const i = t.indexOf('—');
+  return i < 0 ? [] : t.slice(i + 1).trim().split(/\s+/).filter(Boolean);
+}
+function suggestions() {
+  const chosen = Object.keys(currentDeck).map(n => BYNAME.get(n)).filter(Boolean);
+  const lead = commander ? BYNAME.get(commander) : null;
+  const pool = lead ? [lead, lead, lead, ...chosen] : chosen;   // the commander counts triple
+  if (!pool.length) return { themes: [], cards: [] };
+  const themeW = {}, typeW = {};
+  pool.forEach(c => {
+    const o = (c.o || '').toLowerCase();   // themes come from rules text, not the type line
+    THEMES.forEach(([k, re]) => { if (re.test(o)) themeW[k] = (themeW[k] || 0) + 1; });
+    if (/\bCreature\b/.test(frontType(c))) subtypes(c).forEach(s => typeW[s] = (typeW[s] || 0) + 1);
+  });
+  const leadText = lead ? (lead.o || '') : '';
+  Object.keys(typeW).forEach(s => { if (leadText.includes(s)) typeW[s] += 4; });   // commander cares about this type
+  const themes = Object.entries(themeW).filter(([, w]) => w >= 2).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const tribes = Object.entries(typeW).filter(([, w]) => w >= 3).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const scored = [];
+  BCARDS.forEach(c => {
+    if (currentDeck[c.n] || c.n === commander || !legal(c) || /\bLand\b/.test(frontType(c))) return;
+    const o = (c.o || '').toLowerCase() + ' ' + frontType(c).toLowerCase();
+    let score = 0; const why = [];
+    themes.forEach(([k, w]) => { const re = THEMES.find(x => x[0] === k)[1]; if (re.test(o)) { score += w; why.push(k); } });
+    const st = subtypes(c);
+    tribes.forEach(([s, w]) => { if (st.includes(s) || (c.o || '').includes(s)) { score += w * 1.5; why.push(s); } });
+    if (score > 0) scored.push({ c, score, why });
+  });
+  scored.sort((a, b) => b.score - a.score || a.c.n.localeCompare(b.c.n));
+  return { themes: themes.map(x => x[0]).concat(tribes.map(x => x[0])), cards: scored.slice(0, 30) };
+}
+
+function mixCounts() {
+  const m = { land:0, ramp:0, draw:0, removal:0, wipe:0, protect:0 };
+  Object.entries(currentDeck).forEach(([n, q]) => {
+    if (isBasic(n)) { m.land += q; return; }
+    roles(BYNAME.get(n)).forEach(r => m[r] += q);
+  });
+  return m;
+}
+
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    savedDecks = raw ? JSON.parse(raw) : {};
+  } catch (e) { savedDecks = {}; }
+}
+function saveStore() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(savedDecks)); }
+  catch (e) { alert("Couldn't save to this browser's storage. Your deck is still here until you reload the page."); }
+}
+
+function initBuilder() {
+  builderBuilt = true;
+  loadStore();
+
+  const bpipWrap = el('bpips');
+  PIPS.forEach(([name, letter]) => {
+    const b = document.createElement('button');
+    b.className = 'pip'; b.type = 'button';
+    b.dataset.c = name; b.setAttribute('aria-pressed', 'false'); b.title = name;
+    b.innerHTML = `<span>${letter}</span>`;
+    b.onclick = () => {
+      bstate.colors.has(name) ? bstate.colors.delete(name) : bstate.colors.add(name);
+      b.setAttribute('aria-pressed', bstate.colors.has(name));
+      bapply();
+    };
+    bpipWrap.appendChild(b);
+  });
+
+  // commander: the grid switches to the cards you own that can lead a deck
+  el('bfmt').onchange = e => {
+    deckFmt = e.target.value;
+    el('bcmdrBtn').hidden = deckFmt !== 'cmd';
+    pickingCmdr = deckFmt === 'cmd' && !commander;
+    refreshBuilder();
+  };
+  el('bcmdrBtn').onclick = () => { pickingCmdr = !pickingCmdr || !commander; refreshBuilder(); };
+
+  let bt;
+  el('bq').oninput = e => { bstate.q = e.target.value; clearTimeout(bt); bt = setTimeout(bapply, 140); };
+  typeOptions(el('btype'));
+  el('btype').onchange = e => { bstate.btype = e.target.value; bapply(); };
+  fillSelect(el('brarity'), [...new Set(BCARDS.map(c => c.r))].filter(Boolean).sort(byRarity));
+  el('brarity').onchange = e => { bstate.brarity = e.target.value; bapply(); };
+  el('breset').onclick = () => {
+    bstate.q = ''; bstate.colors.clear(); bstate.btype = ''; bstate.brarity = '';
+    el('bq').value = ''; el('btype').value = ''; el('brarity').value = '';
+    [...bpipWrap.children].forEach(b => b.setAttribute('aria-pressed', 'false'));
+    bapply();
+  };
+
+  new IntersectionObserver(entries => {
+    if (entries[0].isIntersecting && bdrawn < bview.length) bdraw();
+  }, { rootMargin: '600px' }).observe(el('bsentinel'));
+
+  el('suggestBtn').onclick = () => { el('bsuggest').hidden = false; renderSuggest(); el('bsuggest').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  el('starterBtn').onclick = starterBase;
+  el('removeBad').onclick = removeNotAllowed;
+  el('tabAdd').onclick = () => setDeckTab(false);
+  el('tabDeck').onclick = () => setDeckTab(true);
+  el('saveDeck').onclick = saveCurrentDeck;
+  el('exportDeck').onclick = exportCurrentDeck;
+  el('shareDeck').onclick = shareCurrentDeck;
+  el('excelDeck').onclick = exportForExcel;
+  el('clearDeck').onclick = () => { if (confirm('Clear the current deck list?')) { currentDeck = {}; refreshBuilder(); } };
+
+  refreshBuilder();
+  renderSavedList();
+}
+
+function setDeckTab(on) {
+  deckTab = on;
+  if (on) pickingCmdr = false;
+  el('tabAdd').classList.toggle('active', !on);
+  el('tabDeck').classList.toggle('active', on);
+  ['bgrid', 'bsentinel'].forEach(id => el(id).style.display = on ? 'none' : '');
+  if (on) { el('bsuggest').hidden = true; el('bpickNote').hidden = true; }
+  el('bdeckgrid').hidden = !on;
+  refreshBuilder();
+}
+
+/* ---- deck grid: piles by mana value, lands in their own pile ---- */
+function renderDeckGrid() {
+  const box = el('bdeckgrid');
+  box.innerHTML = '';
+  const piles = new Map([['Commander', []], ['0', []], ['1', []], ['2', []], ['3', []], ['4', []], ['5', []], ['6', []], ['7+', []], ['Lands', []]]);
+  if (deckFmt === 'cmd' && commander) piles.get('Commander').push({ n: commander, q: 1, c: BYNAME.get(commander), lead: true });
+  Object.entries(currentDeck).forEach(([n, q]) => {
+    const c = BYNAME.get(n);
+    let key;
+    if (isBasic(n) || (c && /\bLand\b/.test(frontType(c)))) key = 'Lands';
+    else { const mv = c ? manaValue(c) : 0; key = mv >= 7 ? '7+' : String(mv); }
+    const art = isBasic(n) ? BASIC_ART[n.replace(/^Snow-Covered /, '')] : null;
+    piles.get(key).push({ n, q, c: c || (art ? { n, i: art.i, th: art.th, s: art.s, cn: art.cn, t: 'Basic Land', r: 'Common', q } : null), foil: !!art });
+  });
+  const total = [...piles.values()].reduce((s, p) => s + p.reduce((t, x) => t + x.q, 0), 0);
+  if (!total) { box.innerHTML = '<div class="empty-deck">Your deck is empty. Switch to “Add cards” and click cards to add them.</div>'; return; }
+  const wrap = document.createElement('div'); wrap.className = 'stacks';
+  piles.forEach((cards, key) => {
+    if (!cards.length) return;
+    cards.sort((a, b) => a.n.localeCompare(b.n));
+    const col = document.createElement('div'); col.className = 'stack';
+    const cnt = cards.reduce((t, x) => t + x.q, 0);
+    col.innerHTML = `<div class="stack-h">${key === 'Commander' || key === 'Lands' ? key : 'Mana ' + key} <span>${cnt}</span></div>`;
+    cards.forEach(x => {
+      const d = document.createElement('div'); d.className = 'sc' + (x.lead ? ' lead' : '') + (x.foil ? ' foil' : '') + (x.lead || allowedInDeck(x.n) ? '' : ' bad');
+      const src = x.c && (x.c.i || x.c.th);
+      d.innerHTML = (src ? `<img alt="${esc(x.n)}" src="${esc(src)}" loading="lazy">` : `<div class="sc-fb">${esc(x.n)}</div>`)
+        + (x.q > 1 ? `<span class="qty">${x.q}&times;</span>` : '');
+      d.title = x.lead ? `${x.n} — your commander` : `${x.n} — click to take ${x.q > 1 ? 'one copy' : 'it'} out`;
+      if (x.c) { d.onmouseenter = e => showHover(x.c, e); d.onmousemove = moveHover; }
+      d.onmouseleave = hideHover;
+      d.onclick = () => { hideHover(); if (x.lead) openDetail(x.c); else changeQty(x.n, -1); };
+      col.append(d);
+    });
+    wrap.append(col);
+  });
+  box.append(wrap);
+}
+
+function setCommander(c) {
+  commander = c.n;
+  delete currentDeck[c.n];
+  pickingCmdr = false;
+  refreshBuilder();
+}
+
+function refreshBuilder() {
+  if (pickingCmdr && deckTab) { deckTab = false; el('tabAdd').classList.add('active'); el('tabDeck').classList.remove('active');
+    ['bgrid', 'bsentinel'].forEach(id => el(id).style.display = ''); el('bdeckgrid').hidden = true; }
+  const btn = el('bcmdrBtn');
+  btn.textContent = pickingCmdr && commander ? 'Back to deck cards' : (commander ? 'Change commander' : 'Choose commander');
+  el('bpickNote').hidden = !pickingCmdr || deckTab;
+  bapply();
+  renderDeckPanel();
+  if (!el('bsuggest').hidden) renderSuggest();
+}
+
+function bapply() {
+  const terms = parseQuery(bstate.q);
+  bview = BCARDS.filter(c => {
+    if (pickingCmdr) { if (!(canLead(c) && c.cmd)) return false; }
+    else {
+      if (c.n === commander) return false;
+      if (!legal(c)) return false;
+    }
+    if (bstate.colors.size && !bstate.colors.has(c.c)) return false;
+    if (bstate.btype && !(c.t || '').includes(bstate.btype)) return false;
+    if (bstate.brarity && c.r !== bstate.brarity) return false;
+    if (terms.length && !matches(c, terms)) return false;
+    return true;
+  });
+  el('bgrid').innerHTML = ''; bdrawn = 0;
+  bdraw();
+}
+
+function bdraw() {
+  const grid = el('bgrid');
+  const slice = bview.slice(bdrawn, bdrawn + 60);
+  const frag = document.createDocumentFragment();
+  slice.forEach(c => {
+    const fig = cardFigure(c, { qtyBadge: false, small: true, onClick: () => pickingCmdr ? setCommander(c) : toggleCard(c) });
+    fig.dataset.deckName = c.n;
+    fig.title = pickingCmdr ? `Make ${c.n} your commander` : `Click to add ${c.n}`;
+    if (pickingCmdr) {
+      const cap = document.createElement('div'); cap.className = 'reason';
+      cap.textContent = `${c.n} \u00b7 ${c.ci || 'colorless'}`;
+      fig.append(cap);
+    }
+    frag.appendChild(fig);
+  });
+  grid.appendChild(frag);
+  bdrawn += slice.length;
+  markInDeck();
+}
+
+/* rainbow border (and a count) on cards that are already in the deck */
+function markInDeck() {
+  document.querySelectorAll('#bgrid figure[data-deck-name], #bsuggest figure[data-deck-name]').forEach(fig => {
+    const n = fig.dataset.deckName, q = pickingCmdr ? 0 : (currentDeck[n] || 0);
+    fig.classList.toggle('in-deck', q > 0);
+    if (!pickingCmdr) {
+      const c = BYNAME.get(n), full = c && q > 0 && q >= capFor(c);
+      fig.title = full ? `Click to take ${n} out of the deck` : (q > 0 ? `Click to add another ${n}` : `Click to add ${n}`);
+    }
+    let b = fig.querySelector('.deck-n');
+    if (q > 0) {
+      if (!b) { b = document.createElement('span'); b.className = 'deck-n'; fig.querySelector('.fwrap').append(b); }
+      b.textContent = q > 1 ? q + '\u00d7 in deck' : 'in deck';
+    } else if (b) b.remove();
+  });
+}
+
+/* clicking a card: adds it; once you have as many as the deck allows, the next click takes it out
+   (Commander: click in, click out. Standard / Modern: each click adds a copy up to 4, then the next click removes them) */
+function toggleCard(c) {
+  if (!legal(c) || c.n === commander) return;
+  const have = currentDeck[c.n] || 0;
+  if (have > 0 && have >= capFor(c)) { hideHover(); delete currentDeck[c.n]; renderDeckPanel(); if (!el('bsuggest').hidden) renderSuggest(); }
+  else addToDeck(c);
+}
+
+function addToDeck(c) {
+  if (!legal(c) || c.n === commander) return;
+  const have = currentDeck[c.n] || 0;
+  if (have >= capFor(c)) return;
+  currentDeck[c.n] = have + 1;
+  renderDeckPanel();
+  if (!el('bsuggest').hidden) renderSuggest();
+}
+function changeQty(name, delta) {
+  hideHover();
+  const next = (currentDeck[name] || 0) + delta;
+  if (next <= 0) delete currentDeck[name];
+  else currentDeck[name] = next;
+  renderDeckPanel();
+}
+
+/* ---- card preview while hovering the deck list ---- */
+function showHover(c, e) {
+  const src = c && (c.i || c.th);
+  const img = el('hoverCard');
+  if (!src) { img.hidden = true; return; }
+  img.src = src; img.hidden = false; moveHover(e);
+}
+function moveHover(e) {
+  const img = el('hoverCard');
+  if (img.hidden) return;
+  const w = 250, h = w * 680 / 488;
+  let x = e.clientX - w - 24;                       // to the left of the pointer (the list sits on the right)
+  if (x < 8) x = e.clientX + 24;
+  let y = Math.min(Math.max(8, e.clientY - h / 2), window.innerHeight - h - 8);
+  img.style.left = x + 'px'; img.style.top = y + 'px';
+}
+function hideHover() { el('hoverCard').hidden = true; }
+
+function starterBase() {
+  if (deckFmt === 'cmd' && !commander) { alert('Choose your commander first.'); return; }
+  if (!deckFmt) { alert('Pick a format first (Commander, Standard or Modern).'); return; }
+  const isCmd = deckFmt === 'cmd';
+  const want = isCmd ? { ramp:10, draw:8, removal:8, wipe:2, protect:2 } : { removal:4, draw:2 };
+  const m = mixCounts();
+  const addOne = c => { const per = isCmd ? 1 : Math.min(capFor(c), 2); if (currentDeck[c.n]) return 0; currentDeck[c.n] = per; return per; };
+  Object.keys(want).forEach(cat => {
+    for (const c of ownedStaples(cat)) { if (m[cat] >= want[cat]) break; m[cat] += addOne(c); }
+  });
+  if (isCmd) {
+    // fixing and utility lands, then basics in your commander's colours up to 37 lands
+    const cols = (BYNAME.get(commander) || {}).ci || '';
+    const nonbasicCap = cols.length >= 2 ? 22 : 8;
+    let nb = Object.keys(currentDeck).filter(n => !isBasic(n) && roles(BYNAME.get(n)).includes('land')).length;
+    for (const c of ownedStaples('land')) { if (nb >= nonbasicCap || m.land >= CMD_TARGET.land) break; if (!currentDeck[c.n]) { currentDeck[c.n] = 1; nb++; m.land++; } }
+    const basics = cols ? [...cols].map(x => Object.keys(BASIC_CI).find(b => BASIC_CI[b] === x)) : ['Wastes'];
+    let i = 0;
+    while (m.land < CMD_TARGET.land) { const b = basics[i++ % basics.length]; currentDeck[b] = (currentDeck[b] || 0) + 1; m.land++; }
+  }
+  refreshBuilder();
+}
+
+function renderSuggest() {
+  const box = el('bsuggest');
+  box.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'sg-head';
+  const s = suggestions();
+  head.innerHTML = `<h3>Suggestions from your collection</h3>
+    <button class="link-btn" type="button" id="sgClose">hide</button>`;
+  box.append(head);
+  el('sgClose').onclick = () => { box.hidden = true; };
+  const section = (title, note, cards, why) => {
+    if (!cards.length) return;
+    const h = document.createElement('h4'); h.className = 'sg-title';
+    h.innerHTML = `${esc(title)}${note ? ` <span>${esc(note)}</span>` : ''}`;
+    box.append(h);
+    const g = document.createElement('div'); g.className = 'grid small';
+    cards.forEach((c, k) => {
+      const fig = cardFigure(c, { qtyBadge: false, small: true, onClick: () => toggleCard(c) });
+      fig.dataset.deckName = c.n;
+      fig.title = `Click to add ${c.n}`;
+      const cap = document.createElement('div'); cap.className = 'reason';
+      cap.textContent = c.n + (why && why[k] ? ' · ' + why[k] : '');
+      fig.append(cap);
+      g.append(fig);
+    });
+    box.append(g);
+    markInDeck();
+  };
+  if (!deckFmt) {
+    const p = document.createElement('p'); p.className = 'sg-note';
+    p.textContent = 'Pick a format first. Suggestions only show cards that are legal in it (and in your commander’s colours for Commander).';
+    box.append(p);
+  }
+  if (s.cards.length) section('Fits your deck', 'shares: ' + s.themes.join(', '), s.cards.map(x => x.c), s.cards.map(x => x.why.slice(0, 2).join(', ')));
+  else {
+    const p = document.createElement('p'); p.className = 'sg-note';
+    p.textContent = 'Add a few cards (or choose a commander) and the suggestions will follow what they have in common.';
+    box.append(p);
+  }
+  const m = mixCounts();
+  if (deckFmt === 'cmd' && !commander) {
+    const p = document.createElement('p'); p.className = 'sg-note';
+    p.textContent = 'Choose your commander to see the staples that fit its colours.';
+    box.append(p);
+  } else if (deckFmt !== 'cmd' && !deckColors()) {
+    const p = document.createElement('p'); p.className = 'sg-note';
+    p.textContent = 'Staples below are colourless only. Add a few cards and they\u2019ll widen to your deck\u2019s colours.';
+    box.append(p);
+  }
+  ['ramp','draw','removal','wipe','protect','land'].forEach(cat => {
+    const list = ownedStaples(cat).filter(c => !currentDeck[c.n]);
+    const note = deckFmt === 'cmd' ? `${m[cat]} of about ${CMD_TARGET[cat]} in the deck` : `${m[cat]} in the deck`;
+    section(`Staples: ${ROLE_NAME[cat]}`, note, list.slice(0, 18), null);
+  });
+}
+
+function renderDeckPanel() {
+  const list = el('bdecklist');
+  const names = Object.keys(currentDeck).filter(n => !isBasic(n));
+  const basicsN = Object.keys(currentDeck).filter(isBasic);
+  const total = Object.values(currentDeck).reduce((s, q) => s + q, 0) + (commander && deckFmt === 'cmd' ? 1 : 0);
+  el('tabDeckN').textContent = total ? `(${total})` : '';
+  markInDeck();
+  if (deckTab) renderDeckGrid();
+  const goal = deckFmt === 'cmd' ? ' of 100' : (deckFmt ? ' (60 minimum)' : '');
+  el('bcount').textContent = `${total} card${total === 1 ? '' : 's'}${goal}${deckFmt ? ' · ' + FMT_NAME[deckFmt] : ''}`;
+
+  const cbox = el('bcmdrBox');
+  if (deckFmt === 'cmd' && commander) {
+    const c = BYNAME.get(commander) || {};
+    cbox.hidden = false;
+    const src = c.i || c.th;
+    cbox.innerHTML = `<span class="lbl">Commander</span>
+      ${src ? `<img alt="${esc(commander)}" src="${esc(src)}">` : ''}
+      <span>${esc(commander)} <span class="ci">${esc(c.ci || 'colorless')}</span></span>`;
+    cbox.onclick = () => openDetail(c);
+  } else cbox.hidden = true;
+
+  const m = mixCounts();
+  el('bmix').innerHTML = Object.keys(ROLE_NAME).map(k =>
+    `<span${deckFmt === 'cmd' && m[k] < CMD_TARGET[k] ? ' class="low"' : ''}>${ROLE_NAME[k]} <b>${m[k]}</b>${deckFmt === 'cmd' ? '/' + CMD_TARGET[k] : ''}</span>`).join('');
+
+  list.innerHTML = '';
+  const badN = Object.keys(currentDeck).filter(n => !allowedInDeck(n));
+  const rb = el('removeBad');
+  rb.hidden = !badN.length;
+  rb.textContent = `Remove ${badN.length} card${badN.length === 1 ? '' : 's'} that aren't allowed`;
+  if (!names.length && !basicsN.length) {
+    list.innerHTML = '<div class="empty-deck">Pick a format, then click cards on the left to add them here. “Suggest cards” and “Add a starter base” help you get going.</div>';
+  }
+  names.sort((a, b) => a.localeCompare(b));
+  names.forEach(n => {
+    const c = BYNAME.get(n) || { n, q: 1 };
+    const ok = allowedInDeck(n);
+    const row = document.createElement('div');
+    row.className = 'deckrow' + (ok ? '' : ' bad');
+    if (!ok) row.title = deckFmt === 'cmd' ? 'Not allowed with this commander / in Commander' : `Not legal in ${FMT_NAME[deckFmt]}`;
+    row.innerHTML = `
+      <span class="nm" title="${esc(n)}">${esc(n)}</span>
+      <span class="stepper">
+        <button type="button" data-a="-1">−</button>
+        <span class="n">${currentDeck[n]}</span>
+        <button type="button" data-a="1">+</button>
+      </span>`;
+    row.querySelectorAll('button').forEach(btn =>
+      btn.onclick = () => changeQty(n, parseInt(btn.dataset.a, 10)));
+    if (currentDeck[n] >= capFor(c)) row.querySelectorAll('button[data-a="1"]').forEach(b => b.disabled = true);
+    // hover to see the card, click the name to take one copy out
+    const nm = row.querySelector('.nm');
+    nm.title = `${n} \u2014 click to take ${currentDeck[n] > 1 ? 'one copy' : 'it'} out`;
+    nm.onmouseenter = e => showHover(c, e);
+    nm.onmousemove = e => moveHover(e);
+    nm.onmouseleave = hideHover;
+    nm.onclick = () => { hideHover(); changeQty(n, -1); };
+    list.appendChild(row);
+  });
+
+  // basic lands: not tracked in the Collection, so add as many as you like
+  const bb = el('bbasics');
+  const cols = deckColors();
+  const shown = BASICS.filter(b => (currentDeck[b] || 0) > 0 ||
+    (b === 'Wastes' ? (deckFmt === 'cmd' && commander && !cols) : (cols === null || cols.includes(BASIC_CI[b]))));
+  bb.innerHTML = '<div class="sg-mini">Basic lands</div>';
+  shown.forEach(b => {
+    const row = document.createElement('div'); row.className = 'deckrow' + (basicOk(b) ? '' : ' bad');
+    if (!basicOk(b)) row.title = 'Outside your commander\u2019s colours';
+    row.innerHTML = `<span class="nm">${b}</span><span class="stepper">
+      <button type="button" data-a="-1">−</button><span class="n">${currentDeck[b] || 0}</span>
+      <button type="button" data-a="1">+</button></span>`;
+    row.querySelectorAll('button').forEach(btn => btn.onclick = () => changeQty(b, parseInt(btn.dataset.a, 10)));
+    const art = BASIC_ART[b];
+    if (art) { const nm = row.querySelector('.nm'); nm.onmouseenter = e => showHover(art, e); nm.onmousemove = moveHover; nm.onmouseleave = hideHover; }
+    bb.append(row);
+  });
+}
+
+function saveCurrentDeck() {
+  const title = (el('deckTitle').value || 'Untitled deck').trim() || 'Untitled deck';
+  if (!Object.keys(currentDeck).length && !commander) { alert('Add some cards first.'); return; }
+  savedDecks[title] = { fmt: deckFmt, cmdr: deckFmt === 'cmd' ? commander : '', cards: { ...currentDeck } };
+  saveStore();
+  renderSavedList();
+}
+
+function loadSavedDeck(title) {
+  const d = savedDecks[title] || {};
+  const isNew = d && typeof d.cards === 'object';
+  currentDeck = { ...(isNew ? d.cards : d) };
+  deckFmt = isNew ? (d.fmt || '') : '';
+  commander = isNew ? (d.cmdr || '') : '';
+  el('bfmt').value = deckFmt; el('bcmdrBtn').hidden = deckFmt !== 'cmd';
+  pickingCmdr = deckFmt === 'cmd' && !commander;
+  el('deckTitle').value = title;
+  el('bsharedNote').hidden = true;
+  refreshBuilder();
+}
+
+function deleteSavedDeck(title) {
+  if (!confirm(`Delete "${title}"?`)) return;
+  delete savedDecks[title];
+  saveStore();
+  renderSavedList();
+}
+
+function renderSavedList() {
+  const wrap = el('savedList');
+  const titles = Object.keys(savedDecks);
+  if (!titles.length) { wrap.innerHTML = ''; return; }
+  wrap.innerHTML = '<h3 style="font-weight:400;font-size:.95rem;margin:0 0 .5rem;">Saved decks</h3>';
+  titles.sort().forEach(title => {
+    const d = savedDecks[title];
+    const cards = d && typeof d.cards === 'object' ? d.cards : d;
+    const count = Object.values(cards).reduce((a, b) => a + b, 0) + (d && d.cmdr ? 1 : 0);
+    const fmt = d && d.fmt ? ' · ' + FMT_NAME[d.fmt] : '';
+    const row = document.createElement('div');
+    row.className = 'saved-row';
+    row.innerHTML = `<span class="nm">${esc(title)} <span style="color:var(--text-dim)">(${count}${fmt})</span></span>
+      <button class="link-btn" type="button" data-act="load">load</button>
+      <button class="link-btn" type="button" data-act="del">delete</button>`;
+    row.querySelector('[data-act="load"]').onclick = () => loadSavedDeck(title);
+    row.querySelector('[data-act="del"]').onclick = () => deleteSavedDeck(title);
+    wrap.appendChild(row);
+  });
+}
+
+/* ---- Export for Excel: a CSV laid out like the deck tabs in mtg_collection.xlsx ---- */
+function exportForExcel() {
+  const title = (el('deckTitle').value || 'Untitled deck').trim() || 'Untitled deck';
+  if (!Object.keys(currentDeck).length && !commander) { alert('Add some cards first.'); return; }
+  const q = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const legality = c => c.std ? 'Standard' : (c.mod ? 'Modern' : 'Casual');
+  const rows = [['Qty','Card','Set','Collector #','Color','Mana','Rarity','Type','Legality','Category']];
+  const line = (qty, n, cat) => {
+    const c = BYNAME.get(n);
+    if (!c) { rows.push([qty, n, '', '', BASIC_CI[n] !== undefined ? 'Land' : '', '', isBasic(n) ? 'Common' : '', isBasic(n) ? 'Basic Land' : '', '', cat]); return; }
+    rows.push([qty, n, c.s, c.cn, c.c, c.m, c.r, c.t, legality(c), cat]);
+  };
+  if (deckFmt === 'cmd' && commander) line(1, commander, 'Commander');
+  const byCat = n => { if (isBasic(n)) return 'Lands'; const c = BYNAME.get(n); return c ? bucketOf(c) : 'Other'; };
+  Object.keys(currentDeck)
+    .sort((a, b) => byCat(a).localeCompare(byCat(b)) || a.localeCompare(b))
+    .forEach(n => line(currentDeck[n], n, byCat(n)));
+  const total = Object.values(currentDeck).reduce((s, v) => s + v, 0) + (deckFmt === 'cmd' && commander ? 1 : 0);
+  const meta = [['Deck', title], ['Format', FMT_NAME[deckFmt] || 'Any'], ['Commander', deckFmt === 'cmd' ? commander : ''],
+                ['Cards', total], ['Exported', new Date().toISOString().slice(0, 10)], []];
+  const csv = '\ufeff' + meta.concat(rows).map(r => r.map(q).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = title.replace(/[^A-Za-z0-9 _.-]+/g, '').trim().replace(/\s+/g, '_') + '_deck.csv';
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function bucketOf(c) {
+  const t = frontType(c);
+  for (const [needle, label] of [['Land','Lands'],['Creature','Creatures'],['Planeswalker','Planeswalkers'],['Instant','Instants'],
+                                 ['Sorcery','Sorceries'],['Artifact','Artifacts'],['Enchantment','Enchantments'],['Battle','Battles']])
+    if (t.includes(needle)) return label;
+  return 'Other';
+}
+
+function exportCurrentDeck() {
+  const names = Object.keys(currentDeck).sort((a, b) => a.localeCompare(b));
+  let text = names.map(n => `${currentDeck[n]} ${n}`).join('\n');
+  if (deckFmt === 'cmd' && commander) text = `Commander\n1 ${commander}\n\nDeck\n` + text;
+  if (!text) { alert('Nothing to copy yet.'); return; }
+  navigator.clipboard?.writeText(text).then(
+    () => alert('Deck list copied to your clipboard.'),
+    () => prompt('Copy this list:', text)
+  ) ?? prompt('Copy this list:', text);
+}
+
+/* ---- Share: the whole deck travels inside the link (#deck=...), nothing is stored online ---- */
+const SITE_URL = __SITE_URL__;
+const b64u = bytes => { let s = ''; bytes.forEach(b => s += String.fromCharCode(b));
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = str => { const s = atob(str.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, ch => ch.charCodeAt(0)); };
+async function packDeck(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj));
+  if (typeof CompressionStream === 'function') {
+    try {
+      const z = await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+      return 'z' + b64u(new Uint8Array(z));
+    } catch (e) { /* fall through to plain */ }
+  }
+  return 'j' + b64u(raw);
+}
+async function unpackDeck(code) {
+  const kind = code[0], bytes = unb64u(code.slice(1));
+  let text;
+  if (kind === 'z') text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  else text = new TextDecoder().decode(bytes);
+  return JSON.parse(text);
+}
+function baseUrl() {
+  // opened from the PC's own copy: share the website address instead of a file path
+  return location.protocol === 'file:' ? SITE_URL : location.href.split('#')[0];
+}
+async function shareCurrentDeck() {
+  const title = (el('deckTitle').value || 'Untitled deck').trim() || 'Untitled deck';
+  if (!Object.keys(currentDeck).length && !commander) { alert('Add some cards first.'); return; }
+  const code = await packDeck({ t: title, f: deckFmt, c: deckFmt === 'cmd' ? commander : '', d: currentDeck });
+  const url = baseUrl() + '#deck=' + code;
+  if (navigator.share && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
+    try { await navigator.share({ title: title, text: title + ' \u2014 deck list', url }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(url); alert('Link copied. Anyone who opens it sees this deck (a copy; your saved decks are not changed).'); }
+  catch (e) { prompt('Copy this link:', url); }
+}
+async function openSharedDeck() {
+  const m = location.hash.match(/^#deck=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  let d;
+  try { d = await unpackDeck(m[1]); } catch (e) { alert("That deck link looks broken or incomplete."); return; }
+  setMode('builder');
+  currentDeck = {};
+  Object.entries(d.d || {}).forEach(([n, q]) => { const k = parseInt(q, 10); if (n && k > 0) currentDeck[n] = k; });
+  deckFmt = ['cmd', 'std', 'mod'].includes(d.f) ? d.f : '';
+  commander = deckFmt === 'cmd' ? (d.c || '') : '';
+  el('bfmt').value = deckFmt; el('bcmdrBtn').hidden = deckFmt !== 'cmd';
+  pickingCmdr = false;
+  el('deckTitle').value = d.t || 'Shared deck';
+  const missing = Object.keys(currentDeck).concat(commander ? [commander] : []).filter(n => !isBasic(n) && !BYNAME.has(n));
+  const note = el('bsharedNote');
+  note.hidden = false;
+  note.textContent = 'Shared deck: \u201c' + (d.t || 'Shared deck') + '\u201d. This is your own copy \u2014 press Save to keep it in this browser.'
+    + (missing.length ? ' ' + missing.length + ' card' + (missing.length === 1 ? ' isn\u2019t' : 's aren\u2019t') + ' in this collection: ' + missing.join(', ') + '.' : '');
+  setDeckTab(true);
+  history.replaceState(null, '', location.pathname + location.search);   // clean address bar; the deck stays loaded
+}
+window.addEventListener('hashchange', openSharedDeck);
+openSharedDeck();
+
+/* ---- phone app: works offline once it has been opened online ---- */
+if ('serviceWorker' in navigator && window.isSecureContext && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+/* ============================== prices ============================== */
+let pricesBuilt = false, PH = null, PR_ENTRIES = null;
+const money = v => (v < 0 ? '-' : '') + '$' + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const signed = v => (v > 0 ? '+' : '') + money(v);
+const pctTxt = v => (v > 0 ? '+' : '') + (v * 100).toFixed(v > -0.1 && v < 0.1 ? 1 : 0) + '%';
+function phPrice(k, i) { const row = PH.p[i]; const v = row && k < row.length ? row[k] : null; return v == null ? null : v / 100; }
+function phStart(days) {
+  const last = PH.dates.length - 1;
+  if (!days) return 0;
+  const end = new Date(PH.dates[last] + 'T00:00:00Z');
+  const want = new Date(end.getTime() - days * 86400000).toISOString().slice(0, 10);
+  let i = last;
+  while (i > 0 && PH.dates[i - 1] >= want) i--;
+  if (PH.dates[i] > want && i > 0) i--;
+  return Math.max(0, Math.min(i, last - 1));
+}
+function sparkSvg(vals, w, h, cls) {
+  const pts = vals.map((v, i) => [i, v]).filter(p => p[1] != null);
+  if (pts.length < 2) return '';
+  const lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), span = hi - lo || 1, n = vals.length - 1 || 1;
+  const d = pts.map(([i, v]) => `${(i / n * (w - 2) + 1).toFixed(1)},${(h - 2 - (v - lo) / span * (h - 4)).toFixed(1)}`).join(' ');
+  return `<svg class="${cls || ''}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none"><polyline fill="none" stroke="currentColor" stroke-width="1.5" points="${d}"/></svg>`;
+}
+async function initPrices() {
+  pricesBuilt = true;
+  el('prBody').innerHTML = '<div class="empty">Loading price history&hellip;</div>';
+  try {
+    const r = await fetch('prices_history.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error(r.status);
+    PH = await r.json();
+  } catch (e) {
+    el('prBody').innerHTML = '<div class="empty"><b>No price history here.</b>The history is kept on the website: open the Prices tab at ' + esc(SITE_URL) + '</div>';
+    return;
+  }
+  // which of your cards each tracked printing is (copies summed when two rows share a printing)
+  const pos = new Map(PH.keys.map((k, i) => [k, i]));
+  const byKey = new Map();
+  CARDS.forEach(c => {
+    const key = String(c.s || '').toUpperCase() + ' ' + String(c.cn || '').split(',')[0].trim();
+    if (!pos.has(key)) return;
+    const e = byKey.get(key);
+    if (e) e.q += c.q; else byKey.set(key, { key, k: pos.get(key), c, q: c.q });
+  });
+  PR_ENTRIES = [...byKey.values()];
+  ['prPeriod', 'prSort', 'prMin'].forEach(id => el(id).onchange = renderPrices);
+  let t; el('prQ').oninput = () => { clearTimeout(t); t = setTimeout(renderPrices, 140); };
+  renderPrices();
+}
+function renderPrices() {
+  const last = PH.dates.length - 1;
+  const days = parseInt(el('prPeriod').value, 10);
+  const a = phStart(days), b = last;
+  const fmtDate = d => new Date(d + 'T00:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  // collection value per day (a printing missing a price that day keeps its last known price)
+  const lastKnown = new Map(), totals = PH.dates.map((_, i) => {
+    let sum = 0;
+    PR_ENTRIES.forEach(e => { const v = phPrice(e.k, i); if (v != null) lastKnown.set(e.k, v); sum += (lastKnown.get(e.k) || 0) * e.q; });
+    return sum;
+  });
+  const chg = totals[b] - totals[a];
+  el('prBlurb').innerHTML = last < 1
+    ? `Tracking began <b>${fmtDate(PH.dates[0])}</b>. A new snapshot of every printing you own is taken once a day, so changes show up from tomorrow.`
+    : `Daily snapshots of every printing you own, ${fmtDate(PH.dates[0])} to ${fmtDate(PH.dates[last])}. Foils are tracked at the foil price. Prices are TCGplayer market prices via Scryfall.`;
+  el('prChart').innerHTML = `<div class="pr-chart"><span class="pr-sub">Collection value</span><br>
+    <span class="big">${money(totals[b])}</span>${last >= 1 ? `<span class="chg ${chg >= 0 ? 'up' : 'down'}">${signed(chg)} (${pctTxt(totals[a] ? chg / totals[a] : 0)}) since ${fmtDate(PH.dates[a])}</span>` : ''}
+    ${last >= 1 ? `<span class="${chg >= 0 ? 'up' : 'down'}">${sparkSvg(totals.slice(a, b + 1), 600, 140)}</span>` : ''}</div>`;
+  if (last < 1) { el('prBody').innerHTML = ''; return; }
+
+  const min = parseFloat(el('prMin').value), sort = el('prSort').value;
+  const terms = parseQuery(el('prQ').value);
+  const rows = [];
+  PR_ENTRIES.forEach(e => {
+    const p0 = phPrice(e.k, a), p1 = phPrice(e.k, b);
+    if (p0 == null || p1 == null || Math.max(p0, p1) < min) return;
+    if (terms.length && !matches(e.c, terms)) return;
+    const d = p1 - p0;
+    rows.push({ e, p0, p1, d, pct: p0 ? d / p0 : 0, val: d * e.q });
+  });
+  const key = sort === 'usd' ? 'd' : (sort === 'val' ? 'val' : 'pct');
+  const up = rows.filter(r => r.d > 0).sort((x, y) => y[key] - x[key]).slice(0, 30);
+  const down = rows.filter(r => r.d < 0).sort((x, y) => x[key] - y[key]).slice(0, 30);
+  const col = (title, cls, list) => {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `<h3 class="pr-h ${cls}">${title} <span class="pr-sub">(${list.length})</span></h3>`;
+    if (!list.length) wrap.innerHTML += '<div class="empty-deck">None in this period.</div>';
+    list.forEach(r => {
+      const c = r.e.c, row = document.createElement('div');
+      row.className = 'pr-row';
+      const series = PH.dates.slice(a, b + 1).map((_, i) => phPrice(r.e.k, a + i));
+      row.innerHTML = `${c.th || c.i ? `<img loading="lazy" alt="" src="${esc(c.th || c.i)}">` : '<span class="pr-ph"></span>'}
+        <div><div class="pr-nm" title="${esc(c.n)}">${esc(c.n)}</div>
+          <div class="pr-sub">${esc(r.e.key)} &middot; ${r.e.q} cop${r.e.q === 1 ? 'y' : 'ies'}${r.e.q > 1 ? ' &middot; ' + signed(r.val) + ' total' : ''}</div></div>
+        <div class="pr-num"><span class="${cls}">${pctTxt(r.pct)}</span> ${signed(r.d)}
+          <small>${money(r.p0)} &rarr; ${money(r.p1)}</small>
+          <span class="pr-spark ${cls}">${sparkSvg(series, 90, 22)}</span></div>`;
+      row.onclick = () => openDetail(c);
+      wrap.append(row);
+    });
+    return wrap;
+  };
+  const body = el('prBody');
+  body.innerHTML = '';
+  const cols = document.createElement('div'); cols.className = 'pr-cols';
+  cols.append(col('Biggest gains', 'up', up), col('Biggest drops', 'down', down));
+  body.append(cols);
+}
+
+/* ============================== chocobo binder ============================== */
+let binderBuilt = false;
+const BK_FILL = { White:'#f2e3bd', Blue:'#7fb6df', Black:'#a99fb2', Red:'#e08a76', Green:'#86bf96',
+                  Multicolor:'#dcc271', 'Multicolor Hybrid':'#dcc271', Lands:'#c8b48a', Colorless:'#9aa0a8' };
+
+function bkPocket(idx) {
+  const d = document.createElement('div');
+  if (idx < 0) { d.className = 'bk-pocket spare'; d.textContent = 'spare'; return d; }
+  const c = BINDER.cards[idx];
+  d.className = 'bk-pocket' + (c.r === 'Mythic' ? ' mythic' : '') + (c.fo ? ' foil' : '');
+  d.title = c.n;
+  d.onclick = () => openDetail(c);
+  const fallback = () => {
+    const f = document.createElement('div');
+    f.className = 'bk-fb'; f.style.background = BK_FILL[c.c] || '#ccc';
+    f.innerHTML = `<span><b>${esc(c.n)}</b></span><small>${esc(c.s)} ${esc(c.cn)} &middot; ${esc(c.r)}</small>`;
+    d.prepend(f);
+  };
+  if (c.i) {
+    const img = new Image();
+    img.loading = 'lazy'; img.alt = c.n; img.src = c.i;
+    img.onerror = () => { img.remove(); fallback(); };
+    d.append(img);
+  } else fallback();
+  if (c.q > 1) { const q = document.createElement('span'); q.className = 'bk-qty'; q.textContent = c.q + 'x'; d.append(q); }
+  if (c.fo) { const f = document.createElement('span'); f.className = 'bk-foil'; f.textContent = (c.q > 1 && c.fo < c.q) ? c.fo + ' FOIL' : 'FOIL'; d.append(f); }
+  if (c.p) { const t = document.createElement('span'); t.className = 'bk-price'; t.textContent = '$' + c.p.toFixed(2); d.append(t); }
+  if (c.dk && c.dk.length) {
+    const t = document.createElement('div'); t.className = 'bk-decks' + (c.sh ? ' shared' : '');
+    const head = c.sh ? 'Shared \u00b7 1 copy' : (c.dk.length > 1 ? 'In decks \u00b7 copy each' : 'In deck');
+    t.innerHTML = `<small>${head}</small>${c.dk.map(esc).join(c.sh ? ' + ' : '<br>')}`;
+    d.title = c.sh ? `${c.n} \u2014 one copy shared by ${c.dk.join(' and ')}`
+                   : `${c.n} \u2014 in ${c.dk.join(', ')}${c.dk.length > 1 ? ' (a copy in each)' : ''}`;
+    d.append(t);
+  }
+  return d;
+}
+
+function bkPage(p) {
+  const wrap = document.createElement('div');
+  wrap.className = 'bk-page';
+  const desc = p.l.length <= 5 ? p.l.join(' · ') : p.l[0] + ' … ' + p.l[p.l.length - 1];
+  wrap.innerHTML = `<div class="bk-ph"><b>Page ${p.pg}</b><span>${esc(desc || 'spare pockets')}</span></div>`;
+  const g = document.createElement('div');
+  g.className = 'bk-grid';
+  p.s.forEach(i => g.append(bkPocket(i)));
+  wrap.append(g);
+  return wrap;
+}
+
+function bkBlank(text) {
+  const b = document.createElement('div');
+  b.className = 'bk-blank'; b.textContent = text;
+  return b;
+}
+
+function initBinder() {
+  binderBuilt = true;
+  const body = el('bkBody');
+  if (!BINDER || !BINDER.pages || !BINDER.pages.length) {
+    el('bkBlurb').textContent = '';
+    body.innerHTML = '<div class="empty"><b>No "Chocobo Binder" tab found in the workbook.</b>Add one, then rebuild the catalog.</div>';
+    el('bkJump').hidden = true;
+    return;
+  }
+  const pages = BINDER.pages;
+  const spare = pages.reduce((n, p) => n + p.s.filter(i => i < 0).length, 0);
+  const filled = pages.length * 9 - spare;
+  const copies = pages.reduce((n, p) => n + p.s.reduce((m, i) => m + (i >= 0 ? BINDER.cards[i].q : 0), 0), 0);
+  el('bkBlurb').innerHTML = `<b>${filled}</b> pockets filled holding <b>${copies}</b> cards &middot; <b>${spare}</b> spare pockets &middot; ${pages.length} pages &middot; about <b>$${Math.round(BINDER.value).toLocaleString()}</b>. Copies of a card share one pocket, marked 3x, 2x and so on at the top right. Laid out the way the binder opens: page 1 on its own, then two pages at a time. Orange outline = mythic. Rainbow shine = foil. A gold band across a card names the built deck (Jodah, Najeela) it's pulled into; an orange band marked Shared means you own one copy and both decks use it, while a gold band listing both decks means each deck has its own copy. Click a card for details.`;
+
+  const spreads = [[pages[0]]];
+  for (let i = 1; i < pages.length; i += 2) spreads.push(pages.slice(i, i + 2));
+  spreads.forEach((sp, k) => {
+    const s = document.createElement('section');
+    s.className = 'bk-spread'; s.id = 'bk-' + sp[0].pg;
+    if (sp.length === 1 && k === 0) s.append(bkBlank('inside front cover'));
+    sp.forEach(p => s.append(bkPage(p)));
+    if (sp.length === 1 && k > 0) s.append(bkBlank('inside back cover'));
+    body.append(s);
+  });
+
+  const jump = el('bkJump'), seen = new Set();
+  pages.forEach(p => p.l.forEach(l => {
+    if (seen.has(l)) return;
+    seen.add(l);
+    const o = document.createElement('option');
+    o.value = 'bk-' + (p.pg === 1 ? 1 : (p.pg % 2 === 0 ? p.pg : p.pg - 1));
+    o.textContent = `${l} · p${p.pg}`;
+    jump.append(o);
+  }));
+  jump.onchange = () => {
+    const t = jump.value && document.getElementById(jump.value);
+    if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    jump.value = '';
+  };
+  el('bkPrice').onchange = e => document.body.classList.toggle('bk-hide-price', !e.target.checked);
+  el('bkDecks').onchange = e => document.body.classList.toggle('bk-hide-decks', !e.target.checked);
+}
+</script>
+</body>
+</html>
+"""
+
+
+# ----------------------------------------------------------------------------
+# Price history: one snapshot a day of every printing you own (for the Prices tab)
+# ----------------------------------------------------------------------------
+
+HISTORY_DAYS = 400   # older snapshots are dropped
+
+
+def update_price_history(path, records, collection, by_key):
+    """prices_history.json = {"dates": [...], "keys": ["SET NUM", ...], "p": [[cents, ...] per date]}.
+    Foil printings (Notes 'Foil: SET NUM') are tracked at the foil price. Today's snapshot
+    replaces any earlier one from the same day (UTC)."""
+    foils = foil_printings(collection)
+    hist = {"dates": [], "keys": [], "p": []}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                old = json.load(fh)
+            if isinstance(old.get("dates"), list) and isinstance(old.get("keys"), list):
+                hist = {"dates": old["dates"], "keys": old["keys"], "p": old.get("p") or []}
+        except (OSError, ValueError):
+            pass
+    pos = {k: i for i, k in enumerate(hist["keys"])}
+
+    today = {}
+    for r in records:
+        s_, n_ = str(r.get("s") or "").upper(), str(r.get("cn") or "").split(",")[0].strip()
+        if not s_ or not n_:
+            continue
+        key = f"{s_} {n_}"
+        card = by_key.get((s_, n_)) or by_key.get((s_, normalise_num(n_))) or {}
+        foil = (s_, normalise_num(n_)) in foils
+        usd = card.get("usd_foil") if foil else card.get("usd")
+        usd = usd or card.get("usd") or card.get("usd_foil")
+        try:
+            today[key] = int(round(float(usd) * 100))
+        except (TypeError, ValueError):
+            continue
+    for key in sorted(today):
+        if key not in pos:
+            pos[key] = len(hist["keys"])
+            hist["keys"].append(key)
+    row = [None] * len(hist["keys"])
+    for key, cents in today.items():
+        row[pos[key]] = cents
+    while row and row[-1] is None:
+        row.pop()
+
+    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if hist["dates"] and hist["dates"][-1] == date:
+        hist["p"][-1] = row
+    else:
+        hist["dates"].append(date)
+        hist["p"].append(row)
+    if len(hist["dates"]) > HISTORY_DAYS:
+        cut = len(hist["dates"]) - HISTORY_DAYS
+        hist["dates"], hist["p"] = hist["dates"][cut:], hist["p"][cut:]
+    data = json.dumps(hist, separators=(",", ":")).encode("utf-8")
+    _atomic_write(path, data)
+    print(f"  price history: {len(hist['dates'])} day(s), {len(today):,} printings priced today")
+
+
+# ----------------------------------------------------------------------------
+# Phone app files (written next to the catalog page)
+# ----------------------------------------------------------------------------
+
+SITE_URL = "https://alexanduur.github.io/mtg-collection/"
+
+APP_FILES = ("manifest.webmanifest", "sw.js", "icon-192.png", "icon-512.png")
+
+MANIFEST = {
+    "name": "MTG Card Catalog",
+    "short_name": "MTG Catalog",
+    "start_url": "./",
+    "scope": "./",
+    "display": "standalone",
+    "background_color": "#101418",
+    "theme_color": "#101418",
+    "icons": [
+        {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+        {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+    ],
+}
+
+# Offline support. The page itself: newest copy when online, the last copy when offline.
+# Card pictures from Scryfall: kept after you've seen them (up to IMG_MAX), so they show offline too.
+SERVICE_WORKER = r"""
+const VERSION = '__VERSION__';
+const PAGE_CACHE = 'mtg-page-' + VERSION;
+const IMG_CACHE = 'mtg-img-v1';
+const IMG_MAX = 1500;
+const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(PAGE_CACHE).then(c => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys().then(keys => Promise.all(
+    keys.filter(k => k.startsWith('mtg-page-') && k !== PAGE_CACHE).map(k => caches.delete(k))
+  )).then(() => self.clients.claim()));
+});
+
+async function trimImages() {
+  const c = await caches.open(IMG_CACHE);
+  const keys = await c.keys();
+  for (let i = 0; i < keys.length - IMG_MAX; i++) await c.delete(keys[i]);
+}
+
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+
+  if (url.hostname === 'cards.scryfall.io') {
+    e.respondWith((async () => {
+      const c = await caches.open(IMG_CACHE);
+      const hit = await c.match(req.url);
+      if (hit) return hit;
+      try {
+        const res = await fetch(req.url, { mode: 'cors' });
+        if (res.ok) { c.put(req.url, res.clone()).then(trimImages); return res; }
+      } catch (err) { /* no CORS or offline: plain request below */ }
+      return fetch(req);
+    })());
+    return;
+  }
+
+  if (url.origin === location.origin) {
+    e.respondWith((async () => {
+      const c = await caches.open(PAGE_CACHE);
+      try {
+        const res = await fetch(req, { cache: 'no-cache' });
+        if (res.ok) c.put(req, res.clone());
+        return res;
+      } catch (err) {
+        return (await c.match(req, { ignoreSearch: true })) ||
+               (req.mode === 'navigate' ? await c.match('./') || await c.match('index.html') : undefined) ||
+               Response.error();
+      }
+    })());
+  }
+});
+"""
+
+
+def _png(size, pixel):
+    """Tiny PNG writer (standard library only). pixel(x, y) -> (r, g, b)."""
+    import struct
+    import zlib
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)
+        for x in range(size):
+            raw.extend(pixel(x, y))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+def app_icon(size):
+    """Dark square with a gold-edged card and five mana-colour dots - the home-screen icon."""
+    bg, gold, face = (16, 20, 24), (220, 194, 113), (23, 29, 36)
+    dots = [(242, 227, 189), (127, 182, 223), (169, 159, 178), (224, 138, 118), (134, 191, 150)]
+    w, h = 0.44 * size, 0.60 * size            # card, kept inside the maskable safe zone
+    x0, y0 = (size - w) / 2, (size - h) / 2
+    r, edge = 0.05 * size, max(2.0, 0.022 * size)
+    dot_r, dot_y = 0.034 * size, y0 + h * 0.70
+    dot_x = [size / 2 + (k - 2) * 0.078 * size for k in range(5)]
+
+    def inside(x, y, inset):
+        ax, ay, bx, by, rr = x0 + inset, y0 + inset, x0 + w - inset, y0 + h - inset, max(0.0, r - inset)
+        if x < ax or x > bx or y < ay or y > by:
+            return False
+        cx = min(max(x, ax + rr), bx - rr)
+        cy = min(max(y, ay + rr), by - rr)
+        return (x - cx) ** 2 + (y - cy) ** 2 <= rr * rr
+
+    def pixel(px, py):
+        x, y = px + 0.5, py + 0.5
+        for k, cx in enumerate(dot_x):
+            if (x - cx) ** 2 + (y - dot_y) ** 2 <= dot_r * dot_r:
+                return dots[k]
+        if inside(x, y, edge):
+            # a gold diamond in the top half of the card
+            if abs(x - size / 2) / (0.09 * size) + abs(y - (y0 + h * 0.36)) / (0.13 * size) <= 1:
+                return gold
+            return face
+        if inside(x, y, 0):
+            return gold
+        return bg
+    return _png(size, pixel)
+
+
+def write_app_files(out_dir, version):
+    """manifest.webmanifest, sw.js and the two icons, next to the catalog page.
+    Icons are only drawn once; the others are rewritten when they change."""
+    files = {
+        "manifest.webmanifest": json.dumps(MANIFEST, indent=2).encode("utf-8"),
+        "sw.js": SERVICE_WORKER.replace("__VERSION__", version).encode("utf-8"),
+    }
+    for name, data in files.items():
+        path = os.path.join(out_dir, name)
+        if os.path.exists(path):
+            with open(path, "rb") as fh:
+                if fh.read() == data:
+                    continue
+        _atomic_write(path, data)
+    for size in (192, 512):
+        path = os.path.join(out_dir, f"icon-{size}.png")
+        if not os.path.exists(path):
+            _atomic_write(path, app_icon(size))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--xlsx", default="mtg_collection.xlsx")
+    ap.add_argument("--sheet", default="Collection")
+    ap.add_argument("--out", default="mtg_catalog.html")
+    ap.add_argument("--cache-dir", default=None, help="where to keep the Scryfall download")
+    ap.add_argument("--refresh", action="store_true", help="download fresh card data even if the cache looks current")
+    ap.add_argument("--offline", action="store_true", help="use the cached card data, never download")
+    ap.add_argument("--ref-dir", default=None,
+                    help="where to write the lookup CSV and the two JSON files (default: next to the workbook)")
+    ap.add_argument("--no-ref", action="store_true", help="don't write the reference files")
+    ap.add_argument("--price-history", default=None,
+                    help="add today's prices to this JSON file (the website's Prices tab reads it)")
+    ap.add_argument("--site-url", default=SITE_URL,
+                    help="the website address, used for Share links made from the copy on this PC")
+    args = ap.parse_args()
+
+    if not os.path.exists(args.xlsx):
+        sys.exit(f"Can't find {args.xlsx}. Point at it with --xlsx.")
+
+    xlsx_dir = os.path.dirname(os.path.abspath(args.xlsx))
+    cache_dir = args.cache_dir or xlsx_dir
+    os.makedirs(cache_dir, exist_ok=True)
+    ref_dir = args.ref_dir or xlsx_dir
+    if not args.no_ref:
+        os.makedirs(ref_dir, exist_ok=True)
+
+    print("Card data")
+    cache = ensure_cache(cache_dir, refresh=args.refresh, offline=args.offline)
+    published = read_stamp(os.path.join(cache_dir, STAMP_NAME))
+
+    wb = openpyxl.load_workbook(args.xlsx, data_only=True)
+    collection = load_collection(wb, args.sheet)
+
+    ref = None
+    if not args.no_ref:
+        ref_stamp_path = os.path.join(cache_dir, REF_STAMP)
+        json_current = (
+            published
+            and read_stamp(ref_stamp_path) == f"{published}|{os.path.abspath(ref_dir)}"
+            and all(os.path.exists(os.path.join(ref_dir, n)) for n in (ORACLE_JSON, PRICES_JSON))
+        )
+        ref = ReferenceBuilder(owned_by_printing(collection), want_json=not json_current or args.refresh)
+
+    by_key, by_name, by_name_all = build_index(cache, ref)
+
+    if ref is not None:
+        print("Reference files")
+        ref.write_csv(os.path.join(ref_dir, LOOKUP_CSV))
+        if ref.want_json:
+            ref.write_json(ref_dir, published[:10] if published else "unknown")
+            if published:
+                with open(ref_stamp_path, "w", encoding="utf-8") as fh:
+                    fh.write(f"{published}|{os.path.abspath(ref_dir)}")
+        else:
+            print(f"  {ORACLE_JSON} and {PRICES_JSON} already match "
+                  f"Scryfall's {published[:10]} data")
+        ref = None   # free the memory before building the page
+        write_card_images(os.path.join(ref_dir, IMAGES_JSON), collection, by_key)
+
+    print("Workbook")
+    records, unmatched = build_collection_records(collection, by_key, by_name, by_name_all)
+
+    decks = parse_decks(wb)
+    decks = enrich_decks(decks, by_key, by_name, by_name_all)
+    print(f"  found {len(decks)} deck(s): " + ", ".join(f'{d["sheet"]}\u2192{d["name"]}' for d in decks[:6]) +
+          (" ..." if len(decks) > 6 else ""))
+
+    binder = load_binder(wb, by_key, by_name, by_name_all, decks, collection)
+
+    asof = datetime.now(timezone.utc).strftime("%d %B %Y").lstrip("0")
+    site_url = args.site_url if args.site_url.endswith("/") else args.site_url + "/"
+    html = PAGE.replace("__SITE_URL__", json.dumps(site_url), 1)
+    html = html.replace("__DATA__", json.dumps(records, separators=(",", ":")))
+    html = html.replace("__DECKS__", json.dumps(decks, separators=(",", ":")))
+    html = html.replace("__ASOF__", asof)
+    html = html.replace("__BINDER__", json.dumps(binder, separators=(",", ":")))
+    html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
+    html = html.replace("__BG__", background_layer(), 1)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write(html)
+    if args.price_history:
+        update_price_history(args.price_history, records, collection, by_key)
+    write_app_files(os.path.dirname(os.path.abspath(args.out)),
+                    datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
+
+    copies = sum(r["q"] for r in records)
+    worth = sum((r["p"] or 0) * r["q"] for r in records)
+    no_img = sum(1 for r in records if not r["th"])
+
+    print(f"\nWrote {args.out}")
+    print(f"  {len(records):,} rows, {copies:,} copies, about ${worth:,.0f} at lowest listed price")
+    if no_img:
+        print(f"  {no_img} rows have no image")
+    if unmatched:
+        print(f"  {len(unmatched)} rows matched no printing, for example: {', '.join(unmatched[:5])}")
+
+
+if __name__ == "__main__":
+    main()

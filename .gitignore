@@ -1,0 +1,5 @@
+.scryfall/
+_site/
+ref/
+__pycache__/
+~$*.xlsx

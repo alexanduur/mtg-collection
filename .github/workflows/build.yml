@@ -1,0 +1,91 @@
+# Builds the card catalog website from mtg_collection.xlsx and publishes it to GitHub Pages.
+# Runs whenever the spreadsheet or the script changes, once a day for fresh prices,
+# and on demand (Actions tab > "Build catalog" > Run workflow).
+#
+# The price history and the reference files (lookup CSV, Scryfall prices / oracle JSON)
+# are kept on the "data" branch, which is replaced on every run so it never piles up.
+
+name: Build catalog
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - mtg_collection.xlsx
+      - build_catalog.py
+      - catalog_background.jpg
+      - .github/workflows/build.yml
+  schedule:
+    - cron: "37 15 * * *"   # daily, after Scryfall's morning data refresh
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: build-catalog
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install --quiet openpyxl
+
+      - name: Card data cache
+        uses: actions/cache@v4
+        with:
+          path: .scryfall
+          key: scryfall-${{ github.run_id }}
+          restore-keys: scryfall-
+
+      - name: Get the price history so far
+        run: |
+          mkdir -p _site ref
+          if git fetch --quiet --depth 1 origin data; then
+            git show origin/data:prices_history.json > _site/prices_history.json || rm -f _site/prices_history.json
+          fi
+
+      - name: Build the catalog
+        run: |
+          python build_catalog.py --xlsx mtg_collection.xlsx --out _site/index.html \
+            --cache-dir .scryfall --ref-dir ref --price-history _site/prices_history.json
+          touch _site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Publish the website
+        id: deploy
+        uses: actions/deploy-pages@v4
+
+      - name: Save price history and reference files to the data branch
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/data
+          cp _site/prices_history.json /tmp/data/
+          for f in mtg_lookup_1.csv scryfall_prices.json scryfall_oracle_trimmed.json card_images.json; do
+            if [ -f "ref/$f" ]; then gzip -9 -c "ref/$f" > "/tmp/data/$f.gz"; fi
+          done
+          printf '%s\n' "Written by the Build catalog workflow; replaced on every run." \
+            "prices_history.json: one price snapshot a day of every owned printing (Prices tab)." \
+            "*.gz: reference files from Scryfall's data, gzip-compressed." > /tmp/data/README.txt
+          cd /tmp/data
+          git init --quiet -b data
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Data for $(date -u +%Y-%m-%d)"
+          git push --quiet --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
