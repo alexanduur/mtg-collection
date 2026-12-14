@@ -1436,6 +1436,18 @@ PAGE = r"""<!DOCTYPE html>
   .ck-tg { display: block; margin-left: auto; width: 5.2rem; background: var(--ink); border: 1px solid var(--ink-line); color: var(--text); border-radius: 3px; padding: .25rem .35rem; font-size: .85rem; margin-top: .25rem; }
   .ck-loc { color: var(--gold); font-size: .76rem; }
   .ck-list { color: var(--text-dim); font-size: .88rem; }
+  .ck-pick { padding: .1rem 0; font-size: .8rem; }
+  #prints { max-width: 980px; max-height: 88vh; overflow-y: auto; }
+  .pp-head { padding: 1rem 1.25rem .2rem; }
+  .pp-head h2 { margin: 0; font-weight: 400; font-size: 1.2rem; padding-right: 2rem; }
+  #ppGrid { padding: .6rem 1.25rem 1.25rem; }
+  .pp-cap { font-size: .74rem; line-height: 1.3; margin-top: .3rem; color: var(--text-dim); }
+  .pp-cap b { color: var(--text); font-weight: 400; }
+  .pp-btns { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .3rem; }
+  .pp-btns button { flex: 1 1 auto; background: var(--ink); border: 1px solid var(--ink-line); color: var(--text); border-radius: 3px;
+                    padding: .25rem .3rem; font: 600 .74rem system-ui, sans-serif; cursor: pointer; }
+  .pp-btns button:hover { border-color: var(--gold); color: var(--gold); }
+  .pp-btns button.foil { background: linear-gradient(90deg, rgba(255,138,194,.25), rgba(255,225,122,.25), rgba(138,255,193,.25), rgba(127,211,255,.25)); }
   .ck-bar { display: flex; flex-wrap: wrap; gap: .4rem; margin: .7rem 0 .2rem; }
   @media (max-width: 640px) { #ckIn { font-size: 16px; } }
 
@@ -1718,6 +1730,11 @@ PAGE = r"""<!DOCTYPE html>
   <button class="btn primary" type="button" id="bbarDeck">Deck &rarr;</button>
 </div>
 <img id="hoverCard" alt="" hidden>
+<dialog id="prints">
+  <button class="close" id="closePrints" aria-label="Close">&times;</button>
+  <div class="pp-head"><h2 id="ppTitle"></h2><p class="pr-sub" id="ppNote"></p></div>
+  <div class="grid small" id="ppGrid"></div>
+</dialog>
 <dialog id="detail">
   <button class="close" id="closeDetail" aria-label="Close">&times;</button>
   <div class="sheet" id="sheet"></div>
@@ -3089,6 +3106,54 @@ function ownedInfo(name) {
   if (secs.length) parts.push('box: ' + secs.join(', '));
   return { card: rows[0], q: rows.reduce((s, x) => s + x.q, 0), where: parts.join(' \u00b7 ') };
 }
+/* every paper printing of a card, live from Scryfall, to pick one for the want list */
+async function openPrintings(name, onPick) {
+  const dlgP = el('prints'), grid = el('ppGrid');
+  el('ppTitle').textContent = name;
+  el('ppNote').textContent = 'Loading printings\u2026';
+  grid.innerHTML = '';
+  dlgP.showModal();
+  let cards = [];
+  try {
+    let url = 'https://api.scryfall.com/cards/search?unique=prints&order=released&dir=desc&q=' + encodeURIComponent(`!"${name}" game:paper`);
+    for (let page = 0; url && page < 4; page++) {
+      const j = await (await fetch(url)).json();
+      if (j.object === 'error') throw new Error(j.details);
+      cards = cards.concat(j.data || []);
+      url = j.has_more ? j.next_page : null;
+    }
+  } catch (e) {
+    el('ppNote').textContent = 'Couldn\u2019t load printings from Scryfall right now. Try again in a moment.';
+    return;
+  }
+  el('ppNote').textContent = `${cards.length} printing${cards.length === 1 ? '' : 's'}, newest first. Tap a price to pick that printing (foil prices are marked).`;
+  cards.forEach(c => {
+    const im = c.image_uris || (c.card_faces && c.card_faces[0] && c.card_faces[0].image_uris) || {};
+    const fig = document.createElement('figure'); fig.className = 'card';
+    fig.innerHTML = `<div class="fwrap"><div class="frame">${im.normal ? `<img loading="lazy" alt="" src="${esc(im.normal)}">` : `<div class="noimg">${esc(c.name)}</div>`}</div></div>
+      <div class="pp-cap"><b>${esc(c.set_name)}</b><br>${esc(String(c.set).toUpperCase())} #${esc(c.collector_number)} &middot; ${esc((c.released_at || '').slice(0, 4))}${c.promo ? ' &middot; promo' : ''}</div>`;
+    const btns = document.createElement('div'); btns.className = 'pp-btns';
+    const pr = c.prices || {}, fin = c.finishes || [];
+    const opts = [];
+    if (fin.includes('nonfoil')) opts.push({ foil: false, price: pr.usd ? +pr.usd : null, label: pr.usd ? '$' + (+pr.usd).toFixed(2) : 'regular' });
+    if (fin.includes('foil')) opts.push({ foil: true, price: pr.usd_foil ? +pr.usd_foil : null, label: (pr.usd_foil ? '$' + (+pr.usd_foil).toFixed(2) : '') + ' foil' });
+    if (fin.includes('etched') && !fin.includes('foil')) opts.push({ foil: true, price: pr.usd_etched ? +pr.usd_etched : null, label: (pr.usd_etched ? '$' + (+pr.usd_etched).toFixed(2) : '') + ' etched' });
+    opts.forEach(o => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = o.label.trim();
+      if (o.foil) b.className = 'foil';
+      b.onclick = () => {
+        onPick({ set: String(c.set).toUpperCase(), setName: c.set_name, num: c.collector_number, foil: o.foil, price: o.price, img: im.small || im.normal || '' });
+        dlgP.close();
+      };
+      btns.append(b);
+    });
+    fig.append(btns);
+    grid.append(fig);
+  });
+}
+el('closePrints').onclick = () => el('prints').close();
+el('prints').onclick = e => { if (e.target === el('prints')) el('prints').close(); };
+
 const scryImg = n => 'https://api.scryfall.com/cards/named?format=image&version=small&exact=' + encodeURIComponent(n);
 async function runCheck() {
   const items = parseList(el('ckIn').value);
@@ -3152,15 +3217,28 @@ async function runCheck() {
       const row = document.createElement('div'); row.className = 'ck-row';
       const p = priceOf(r), n = need(r);
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.dataset.name = r.known && r.known.n ? r.known.n : r.it.name;
-      row.append(cb, thumb(cb.dataset.name, r.own ? r.own.card : null));
+      const img = thumb(cb.dataset.name, r.own ? r.own.card : null);
+      row.append(cb, img);
       const mid = document.createElement('div');
       mid.innerHTML = `<div class="pr-nm">${esc(cb.dataset.name)}</div>
-        <div class="pr-sub">${r.own ? `have ${r.own.q} of ${r.it.qty} &middot; need ${n} more` : `need ${n}`}${r.own && r.own.where ? ' &middot; <span class="ck-loc">' + esc(r.own.where) + '</span>' : ''}</div>`;
+        <div class="pr-sub">${r.own ? `have ${r.own.q} of ${r.it.qty} &middot; need ${n} more` : `need ${n}`}${r.own && r.own.where ? ' &middot; <span class="ck-loc">' + esc(r.own.where) + '</span>' : ''}</div>
+        <div class="pr-sub ck-pick-l">Printing: cheapest</div>`;
+      const pickBtn = document.createElement('button'); pickBtn.type = 'button'; pickBtn.className = 'link-btn ck-pick'; pickBtn.textContent = 'Choose printing';
+      mid.append(pickBtn);
       const right = document.createElement('div'); right.className = 'pr-num';
-      right.innerHTML = p != null ? `${money(p)}${n > 1 ? `<small>${money(p * n)} for ${n}</small>` : ''}` : '<small>no price</small>';
+      const priceBox = document.createElement('div');
+      const showPrice = (pp, label) => { priceBox.innerHTML = pp != null ? `${money(pp)}${label ? ` <small>${esc(label)}</small>` : ''}${n > 1 ? `<small>${money(pp * n)} for ${n}</small>` : ''}` : '<small>no price</small>'; };
+      showPrice(p, '');
       const tg = document.createElement('input'); tg.type = 'text'; tg.inputMode = 'decimal'; tg.className = 'ck-tg'; tg.placeholder = 'target $';
       cb.tg = tg;
-      right.append(tg);
+      right.append(priceBox, tg);
+      pickBtn.onclick = () => openPrintings(cb.dataset.name, sel => {
+        cb.sel = sel;
+        mid.querySelector('.ck-pick-l').textContent = `Printing: ${sel.setName} \u00b7 ${sel.set} #${sel.num}${sel.foil ? ' \u00b7 foil' : ''}`;
+        if (sel.img) { img.src = sel.img; }
+        showPrice(sel.price, sel.foil ? 'foil' : '');
+        pickBtn.textContent = 'Change printing';
+      });
       row.append(mid, right);
       box.append(row);
     });
@@ -3172,7 +3250,11 @@ async function runCheck() {
     addBtn.onclick = () => {
       const t = ticked();
       if (!t.length) { alert('Tick at least one card.'); return; }
-      const lines = t.map(x => { const v = parseFloat(String(x.tg.value).replace(/[^0-9.]/g, '')); return '- ' + x.dataset.name + (v > 0 ? ' @ $' + v.toFixed(2) : ''); });
+      const lines = t.map(x => {
+        const v = parseFloat(String(x.tg.value).replace(/[^0-9.]/g, ''));
+        const pr = x.sel ? ` [${x.sel.set} ${x.sel.num}]${x.sel.foil ? ' foil' : ''}` : '';
+        return '- ' + x.dataset.name + pr + (v > 0 ? ' @ $' + v.toFixed(2) : '');
+      });
       const body = 'Add these to my want list:\n\n' + lines.join('\n')
         + '\n\n(You can edit or delete lines before submitting. Add a target price with " @ $12" after a card name.)\n';
       const url = `https://github.com/${REPO}/issues/new?labels=&title=${encodeURIComponent('Want list: add ' + t.length + ' card' + (t.length === 1 ? '' : 's'))}&body=${encodeURIComponent(body)}`;
