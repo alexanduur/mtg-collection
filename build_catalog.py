@@ -77,7 +77,7 @@ PRICES_JSON = "scryfall_prices.json"
 IMAGES_JSON = "card_images.json"
 REF_STAMP = "reference_files.stamp"   # kept in the cache dir
 
-SKIP_SHEETS = {"collection", "summary", "chocobo binder"}
+SKIP_SHEETS = {"collection", "summary", "chocobo binder", "want list"}
 
 
 # ----------------------------------------------------------------------------
@@ -674,6 +674,57 @@ def foil_printings(collection):
             n = int(m.group(3)) if m.group(3) else (qty if single else 1)
             k = (m.group(1).upper(), normalise_num(m.group(2)))
             out[k] = out.get(k, 0) + n
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Want List tab (optional sheet): cards you're hunting for, with a target price
+# ----------------------------------------------------------------------------
+
+WANT_SHEET = "Want List"
+WANT_HEADERS = ["Card", "Set", "Collector #", "Foil", "Target price", "Notes", "Added"]
+
+
+def load_wants(wb, by_key, by_name, by_name_all):
+    """Rows of the 'Want List' sheet (Card | Set | Collector # | Foil | Target price | Notes | Added).
+    Set / number are optional: without them the cheapest paper printing is tracked."""
+    if WANT_SHEET not in wb.sheetnames:
+        return []
+    rows = list(wb[WANT_SHEET].iter_rows(values_only=True))
+    if not rows:
+        return []
+    header = [str(h).strip() if h is not None else "" for h in rows[0]]
+    ix = {h: i for i, h in enumerate(header)}
+    get = lambda r, h: r[ix[h]] if h in ix and ix[h] < len(r) else None
+    out = []
+    for r in rows[1:]:
+        name = str(get(r, "Card") or "").strip()
+        if not name:
+            continue
+        set_, num = get(r, "Set"), get(r, "Collector #")
+        if set_ or num:
+            card = resolve(name, set_, num, by_key, by_name, by_name_all)
+        else:
+            card = by_name.get(name) or by_name.get(name.split(" // ")[0]) or {}
+        foil = str(get(r, "Foil") or "").strip().lower() in ("y", "yes", "true", "1", "foil")
+        j = to_card_json(card.get("name") or name, card, 0)
+        price = card.get("usd_foil") if foil else card.get("usd")
+        try:
+            j["p"] = round(float(price), 2)
+        except (TypeError, ValueError):
+            j["p"] = None
+        try:
+            j["tg"] = round(float(get(r, "Target price")), 2)
+        except (TypeError, ValueError):
+            j["tg"] = None
+        j["fo"] = 1 if foil else 0
+        j["nt"] = str(get(r, "Notes") or "")
+        added = get(r, "Added")
+        j["ad"] = added.strftime("%Y-%m-%d") if hasattr(added, "strftime") else str(added or "")
+        j["key"] = f"{j['s']} {j['cn']}" if j["s"] and j["cn"] else ""
+        j["fm"] = "foil" if foil else "usd"
+        out.append(j)
+    print(f"  want list: {len(out)} card(s)")
     return out
 
 
@@ -1323,6 +1374,23 @@ PAGE = r"""<!DOCTYPE html>
   .pr-chart svg { width: 100%; height: 140px; display: block; margin-top: .5rem; }
   .up { color: var(--green); } .down { color: var(--red); }
 
+  /* ---- want list / what's new / card location ---- */
+  .w-row { display: grid; grid-template-columns: 64px 1fr auto; gap: .8rem; align-items: center; padding: .6rem 0;
+           border-bottom: 1px solid var(--ink-line); cursor: pointer; }
+  .w-row img, .w-row .pr-ph { width: 64px; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%; object-fit: cover; display: block; background: var(--ink-raised); }
+  .w-row:hover .pr-nm { color: var(--gold); }
+  .w-hit { display: inline-block; margin-top: .25rem; background: var(--green); color: #101418; border-radius: 999px; padding: 0 .5rem;
+           font: 700 .7rem/1.6 system-ui, sans-serif; }
+  .n-entry { border-bottom: 1px solid var(--ink-line); padding: 1rem 0; }
+  .n-entry h3 { margin: 0 0 .15rem; font-size: 1rem; font-weight: 400; }
+  .n-entry .pr-sub { margin-bottom: .6rem; }
+  .n-plus { position: absolute; top: .3rem; left: .3rem; z-index: 2; background: var(--green); color: #101418; border-radius: 999px;
+            padding: 0 .4rem; font: 700 .7rem/1.5 system-ui, sans-serif; }
+  .n-minus { color: var(--red); font-size: .85rem; margin-top: .5rem; }
+  .loc { border-top: 1px solid var(--ink-line); padding-top: .6rem; margin: 0 0 .85rem; font-size: .88rem; }
+  .loc b { color: var(--gold); font-weight: 400; }
+  .loc div { margin: .1rem 0; }
+
   /* ---- Chocobo binder ---- */
   .bk-spread { display: grid; grid-template-columns: 1fr 1fr; position: relative; margin: 0 0 1.5rem;
                padding: .9rem; background: #12171d; border: 1px solid var(--ink-line); border-radius: 8px; }
@@ -1390,6 +1458,8 @@ PAGE = r"""<!DOCTYPE html>
     <button class="mode" data-mode="builder" type="button">Build a deck</button>
     <button class="mode" data-mode="binder" type="button">Chocobo Binder</button>
     <button class="mode" data-mode="prices" type="button">Prices</button>
+    <button class="mode" data-mode="wants" type="button">Want list</button>
+    <button class="mode" data-mode="news" type="button">What's new</button>
   </nav>
 </header>
 
@@ -1415,6 +1485,7 @@ PAGE = r"""<!DOCTYPE html>
       <option value="price">Sort: price, high to low</option>
       <option value="qty">Sort: most copies</option>
       <option value="set">Sort: set</option>
+      <option value="recent">Sort: recently added</option>
     </select>
     <div class="spacer fx"></div>
     <button class="reset fx" id="reset" type="button">Clear filters</button>
@@ -1552,6 +1623,22 @@ PAGE = r"""<!DOCTYPE html>
     <div id="prBody"></div>
   </section>
 
+  <section id="view-wants" hidden>
+    <div class="deck-head">
+      <h2>Want list</h2>
+      <p id="wBlurb"></p>
+    </div>
+    <div id="wBody"></div>
+  </section>
+
+  <section id="view-news" hidden>
+    <div class="deck-head">
+      <h2>What's new</h2>
+      <p id="nBlurb"></p>
+    </div>
+    <div id="nBody"></div>
+  </section>
+
   <section id="view-binder" hidden>
     <div class="deck-head">
       <h2>Chocobo Binder</h2>
@@ -1577,6 +1664,7 @@ PAGE = r"""<!DOCTYPE html>
 const CARDS = __DATA__;
 const DECKS = __DECKS__;
 const BINDER = __BINDER__;
+const WANTS = __WANTS__;         // Want List sheet
 const BASIC_ART = __BASICS__;   // full-art foil basic land pictures for the deck builder
 const STORE_KEY = 'mtgDeckBuilder_v1';
 
@@ -1594,12 +1682,16 @@ const modeButtons = [...document.querySelectorAll('.mode')];
 function setMode(mode) {
   document.body.dataset.mode = mode;
   modeButtons.forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  const act = modeButtons.find(b => b.dataset.mode === mode);
+  if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   el('collectionControls').hidden = mode !== 'collection';
   el('decksControls').hidden = mode !== 'decks';
   el('builderControls').hidden = mode !== 'builder';
   el('binderControls').hidden = mode !== 'binder';
   el('pricesControls').hidden = mode !== 'prices';
   el('view-prices').hidden = mode !== 'prices';
+  el('view-wants').hidden = mode !== 'wants';
+  el('view-news').hidden = mode !== 'news';
   el('view-collection').hidden = mode !== 'collection';
   el('view-decks').hidden = mode !== 'decks';
   el('view-builder').hidden = mode !== 'builder';
@@ -1608,6 +1700,8 @@ function setMode(mode) {
   if (mode === 'builder' && !builderBuilt) initBuilder();
   if (mode === 'binder' && !binderBuilt) initBinder();
   if (mode === 'prices' && !pricesBuilt) initPrices();
+  if (mode === 'wants' && !wantsBuilt) initWants();
+  if (mode === 'news' && !newsBuilt) initNews();
 }
 modeButtons.forEach(b => b.onclick = () => setMode(b.dataset.mode));
 
@@ -1701,12 +1795,57 @@ function openDetail(c) {
         ${c.dk && c.dk.length ? `<dt>In decks</dt><dd>${esc(c.dk.join(', '))}${c.sh ? ' \u2014 one copy, shared' : (c.dk.length > 1 ? ' \u2014 a separate copy in each' : '')}</dd>` : ''}
         <dt>Legal in</dt><dd>${[c.std && 'Standard', c.mod && 'Modern'].filter(Boolean).join(', ') || 'neither Standard nor Modern'}</dd>
       </dl>
+      ${whereIs(c)}
       ${c.o ? `<div class="rules">${esc(c.o)}</div>` : ''}
     </div>`;
   dlg.showModal();
 }
 el('closeDetail').onclick = () => dlg.close();
+
+/* ---- where a card physically is: binder pocket, box section, decks ---- */
+const SECTION_NAME = { Other: 'Other sets', Casual: 'Casual', Lands: 'Lands', Colorless: 'Colorless' };
+function whereIs(c) {
+  const front = x => String(x || '').split(' // ')[0].trim().toLowerCase();
+  const name = front(c.n), lines = [];
+  const owned = CARDS.filter(x => front(x.n) === name);
+  if (!owned.length) return '';
+  const total = owned.reduce((s, x) => s + x.q, 0);
+  // binder pockets
+  const pockets = [];
+  if (BINDER && BINDER.pages) BINDER.pages.forEach(pg => pg.s.forEach((i, k) => {
+    if (i >= 0 && front(BINDER.cards[i].n) === name) pockets.push({ pg: pg.pg, pk: k + 1, q: BINDER.cards[i].q, s: BINDER.cards[i].s });
+  }));
+  const inBinder = pockets.reduce((s, p) => s + p.q, 0);
+  pockets.forEach(p => lines.push(`<div><b>Chocobo Binder</b> page ${p.pg}, pocket ${p.pk}${p.q > 1 ? ` (${p.q} copies)` : ''}</div>`));
+  // decks: precons hold their own copies, built decks pull from the collection, list-only tabs aren't built
+  const decks = [];
+  DECKS.forEach(d => {
+    const n = [...(d.main || []), ...(d.side || [])].filter(x => front(x.n) === name).reduce((s, x) => s + (x.q || 1), 0);
+    if (!n) return;
+    const src = String((d.info || {}).Source || '').toLowerCase();
+    const kind = src.startsWith('purchased precon') ? 'precon' : (src.startsWith('built from owned') ? 'built deck' : 'list only, not built');
+    decks.push(`${esc(d.sheet)} <span class="pr-sub">(${kind}${n > 1 ? ', ' + n + ' copies' : ''})</span>`);
+  });
+  if (decks.length) lines.push(`<div><b>Decks</b> ${decks.join(' &middot; ')}</div>`);
+  // box sections for the rest
+  const secs = [...new Set(owned.flatMap(x => x.ph || []))].map(x => SECTION_NAME[x] || x);
+  if (secs.length && total > inBinder) lines.push(`<div><b>Box</b> ${esc(secs.join(', '))} section${secs.length > 1 ? 's' : ''}${inBinder ? ` (the ${total - inBinder} not in the binder)` : ''}</div>`);
+  return `<div class="loc"><div class="pr-sub">Where it is &middot; ${total} cop${total === 1 ? 'y' : 'ies'} owned</div>${lines.join('')}</div>`;
+}
 dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
+
+/* ---- change log (changes.json, written by the website build) ---- */
+let CHANGES = null, RECENT = null;
+function loadChanges() {
+  if (CHANGES) return Promise.resolve(CHANGES);
+  return fetch('changes.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).catch(() => null).then(j => {
+    CHANGES = j || { entries: [] };
+    RECENT = {};
+    // newest addition date per card name
+    CHANGES.entries.forEach(e => (e.added || []).forEach(a => { if (!RECENT[a[0]] || RECENT[a[0]] < e.date) RECENT[a[0]] = e.date; }));
+    return CHANGES;
+  });
+}
 
 /* ============================== collection view ============================== */
 const grid = el('grid');
@@ -1852,8 +1991,10 @@ function apply() {
     // lands go last; ties keep the colour-then-name order
     mv:     (a,b) => isLand(a) - isLand(b) || manaValue(a) - manaValue(b),
     mvdesc: (a,b) => isLand(a) - isLand(b) || manaValue(b) - manaValue(a),
+    recent: (a,b) => (RECENT[b.n] || '').localeCompare(RECENT[a.n] || ''),
     color: null,
   }[state.sort];
+  if (state.sort === 'recent' && RECENT === null) { loadChanges().then(apply); RECENT = {}; }
   if (cmp) view.sort(cmp);
 
   el('shown').textContent  = view.length.toLocaleString();
@@ -2818,6 +2959,84 @@ function renderPrices() {
   body.append(cols);
 }
 
+/* ============================== want list ============================== */
+let wantsBuilt = false;
+async function initWants() {
+  wantsBuilt = true;
+  const body = el('wBody');
+  if (!WANTS.length) {
+    el('wBlurb').textContent = '';
+    body.innerHTML = '<div class="empty"><b>Your want list is empty.</b>Tell Claude the cards you\u2019re hunting for (and a price you\u2019d pay) and they\u2019ll show up here.</div>';
+    return;
+  }
+  let H = null;
+  try { const r = await fetch('prices_history.json', { cache: 'no-cache' }); if (r.ok) H = await r.json(); } catch (e) {}
+  const pos = H ? new Map(H.keys.map((k, i) => [k, i])) : new Map();
+  const hits = WANTS.filter(w => w.tg != null && w.p != null && w.p <= w.tg).length;
+  const cost = WANTS.reduce((s, w) => s + (w.p || 0), 0);
+  el('wBlurb').innerHTML = `<b>${WANTS.length}</b> card${WANTS.length === 1 ? '' : 's'} &middot; about <b>${money(cost)}</b> to buy one of each today`
+    + (hits ? ` &middot; <b class="up">${hits} at or below your target price</b>` : '')
+    + `. When a card drops to your target, GitHub sends you a notification.`;
+  body.innerHTML = '';
+  const list = [...WANTS].sort((a, b) => ((b.tg != null && b.p != null && b.p <= b.tg) - (a.tg != null && a.p != null && a.p <= a.tg)) || a.n.localeCompare(b.n));
+  list.forEach(w => {
+    const k = pos.get(w.key + (w.fo ? ' foil' : ''));
+    const series = H && k != null ? H.p.map(row => (row && k < row.length && row[k] != null) ? row[k] / 100 : null).slice(-60) : [];
+    const first = series.find(v => v != null), d = (w.p != null && first != null) ? w.p - first : 0;
+    const hit = w.tg != null && w.p != null && w.p <= w.tg;
+    const row = document.createElement('div');
+    row.className = 'w-row';
+    row.innerHTML = `${w.th || w.i ? `<img loading="lazy" alt="" src="${esc(w.th || w.i)}">` : '<span class="pr-ph"></span>'}
+      <div><div class="pr-nm">${esc(w.n)}${w.fo ? ' <span class="pr-sub">(foil)</span>' : ''}</div>
+        <div class="pr-sub">${esc(w.s)} ${esc(w.cn)}${w.nt ? ' &middot; ' + esc(w.nt) : ''}${w.ad ? ' &middot; wanted since ' + esc(w.ad) : ''}</div>
+        ${hit ? '<span class="w-hit">At your price \u2014 buy!</span>' : ''}</div>
+      <div class="pr-num">${w.p != null ? money(w.p) : 'no price'}
+        <small>${w.tg != null ? 'target ' + money(w.tg) : 'no target set'}</small>
+        ${series.filter(v => v != null).length > 1 ? `<small class="${d > 0 ? 'down' : (d < 0 ? 'up' : '')}">${signed(d)} since ${H.dates[Math.max(0, H.dates.length - series.length)]}</small>
+          <span class="pr-spark ${d > 0 ? 'down' : 'up'}">${sparkSvg(series, 90, 22)}</span>` : ''}</div>`;
+    row.onclick = () => openDetail(Object.assign({ q: 0 }, w));
+    body.append(row);
+  });
+}
+
+/* ============================== what's new ============================== */
+let newsBuilt = false;
+async function initNews() {
+  newsBuilt = true;
+  const body = el('nBody');
+  body.innerHTML = '<div class="empty">Loading&hellip;</div>';
+  const ch = await loadChanges();
+  if (!ch.entries.length) { body.innerHTML = '<div class="empty"><b>No changes yet.</b>Each time Claude updates the collection, the change shows up here.</div>'; return; }
+  el('nBlurb').textContent = 'Every change to the collection, newest first. Cards that were added show their picture; tap one for details.';
+  body.innerHTML = '';
+  const byName = new Map(BCARDS.map(c => [c.n, c]));
+  ch.entries.forEach(e => {
+    const box = document.createElement('div'); box.className = 'n-entry';
+    const when = new Date(e.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    const nAdd = (e.added || []).reduce((s, a) => s + a[3], 0), nRem = (e.removed || []).reduce((s, a) => s + a[1], 0);
+    box.innerHTML = `<h3>${esc(e.msg)}</h3><div class="pr-sub">${esc(when)}${e.baseline ? '' : ` &middot; ${nAdd ? '+' + nAdd + ' card' + (nAdd === 1 ? '' : 's') : ''}${nAdd && nRem ? ', ' : ''}${nRem ? '\u2212' + nRem + ' removed' : ''}${!nAdd && !nRem ? 'no quantity changes' : ''}`}</div>`;
+    if ((e.added || []).length) {
+      const g = document.createElement('div'); g.className = 'grid small';
+      e.added.forEach(([n, set, num, q]) => {
+        const c = byName.get(n) || { n, s: set, cn: num, q, i: '', th: '', t: '', r: '' };
+        const fig = cardFigure(Object.assign({}, c, { s: set || c.s, cn: num || c.cn }), { qtyBadge: false, small: true, onClick: () => openDetail(c) });
+        const b = document.createElement('span'); b.className = 'n-plus'; b.textContent = '+' + q;
+        fig.querySelector('.fwrap').append(b);
+        const cap = document.createElement('div'); cap.className = 'reason'; cap.textContent = n;
+        fig.append(cap);
+        g.append(fig);
+      });
+      box.append(g);
+    }
+    if ((e.removed || []).length) {
+      const r = document.createElement('div'); r.className = 'n-minus';
+      r.textContent = 'Removed: ' + e.removed.map(([n, q]) => (q > 1 ? q + '\u00d7 ' : '') + n).join(', ');
+      box.append(r);
+    }
+    body.append(box);
+  });
+}
+
 /* ============================== chocobo binder ============================== */
 let binderBuilt = false;
 const BK_FILL = { White:'#f2e3bd', Blue:'#7fb6df', Black:'#a99fb2', Red:'#e08a76', Green:'#86bf96',
@@ -2930,7 +3149,7 @@ function initBinder() {
 HISTORY_DAYS = 400   # older snapshots are dropped
 
 
-def update_price_history(path, records, collection, by_key):
+def update_price_history(path, records, collection, by_key, wants=()):
     """prices_history.json = {"dates": [...], "keys": ["SET NUM", ...], "p": [[cents, ...] per date]}.
     Foil printings (Notes 'Foil: SET NUM') are tracked at the foil price. Today's snapshot
     replaces any earlier one from the same day (UTC)."""
@@ -2960,6 +3179,10 @@ def update_price_history(path, records, collection, by_key):
             today[key] = int(round(float(usd) * 100))
         except (TypeError, ValueError):
             continue
+    for w in wants:                      # want-list printings, at the price the want asks for
+        if w.get("key") and w.get("p") is not None:
+            k = w["key"] + (" foil" if w.get("fo") else "")
+            today[k] = int(round(w["p"] * 100))
     for key in sorted(today):
         if key not in pos:
             pos[key] = len(hist["keys"])
@@ -3215,11 +3438,17 @@ def main():
     html = html.replace("__ASOF__", asof)
     html = html.replace("__BINDER__", json.dumps(binder, separators=(",", ":")))
     html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
+    wants = load_wants(wb, by_key, by_name, by_name_all)
+    html = html.replace("__WANTS__", json.dumps(wants, separators=(",", ":")), 1)
     html = html.replace("__BG__", background_layer(), 1)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(html)
     if args.price_history:
-        update_price_history(args.price_history, records, collection, by_key)
+        update_price_history(args.price_history, records, collection, by_key, wants)
+        # for the want-list alerts (see want_alerts.py)
+        _atomic_write(os.path.join(os.path.dirname(os.path.abspath(args.price_history)), "wants.json"),
+                      json.dumps([{k: w.get(k) for k in ("n", "s", "cn", "p", "tg", "fo", "key")} for w in wants],
+                                 separators=(",", ":")).encode("utf-8"))
     write_app_files(os.path.dirname(os.path.abspath(args.out)),
                     datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
 

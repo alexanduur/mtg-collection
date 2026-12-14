@@ -14,6 +14,18 @@ https://alexanduur.github.io/mtg-collection/ . The repo is PUBLIC.
    and push to `main`. The "Build catalog" workflow rebuilds and publishes the site in a few minutes.
 4. Tell the owner what changed, the same way as before (lists, binder moves by page and slot).
 
+## Want List
+The "Want List" sheet (Card | Set | Collector # | Foil | Target price | Notes | Added) feeds the
+website's Want list tab. Set / number are optional (blank = cheapest paper printing is tracked);
+Foil = "Y" to track the foil price; Added = the date it went on the list. When a card's price
+reaches its target, the daily build opens a GitHub issue ("Price alert: ...") so the owner gets
+a notification. When the owner gets a wanted card, remove its row and add the card to Collection.
+
+## What's new
+`changes.py` builds the What's new tab from the commit history of `mtg_collection.xlsx`, so the
+commit message is what the owner reads there: write it for him, e.g. "Add 18 cards from the
+Wild Things order" or "Remove Pyretic Ritual (given away)".
+
 ## Public repo: check before every push
 Everything pushed here is public and stays in the history. Before pushing, look for anything
 that shouldn't be public - full names of other people, contact details, addresses, what was paid

@@ -14,6 +14,8 @@ on:
       - mtg_collection.xlsx
       - build_catalog.py
       - catalog_background.jpg
+      - changes.py
+      - want_alerts.py
       - .github/workflows/build.yml
   schedule:
     - cron: "37 15 * * *"   # daily, after Scryfall's morning data refresh
@@ -21,6 +23,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
   pages: write
   id-token: write
 
@@ -36,6 +39,8 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history, for the "What's new" tab
 
       - uses: actions/setup-python@v5
         with:
@@ -55,12 +60,14 @@ jobs:
           mkdir -p _site ref
           if git fetch --quiet --depth 1 origin data; then
             git show origin/data:prices_history.json > _site/prices_history.json || rm -f _site/prices_history.json
+            git show origin/data:alerts_state.json > /tmp/alerts_in.json || rm -f /tmp/alerts_in.json
           fi
 
       - name: Build the catalog
         run: |
           python build_catalog.py --xlsx mtg_collection.xlsx --out _site/index.html \
             --cache-dir .scryfall --ref-dir ref --price-history _site/prices_history.json
+          python changes.py _site/changes.json
           touch _site/.nojekyll
 
       - uses: actions/upload-pages-artifact@v3
@@ -71,12 +78,25 @@ jobs:
         id: deploy
         uses: actions/deploy-pages@v4
 
+      - name: Want-list price alerts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python want_alerts.py _site/wants.json /tmp/alerts_in.json /tmp/alerts_state.json > /tmp/alerts.txt
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Price alert: $line" \
+              --body "A card on your want list reached your target price. Want list: https://alexanduur.github.io/mtg-collection/ (Want list tab). Close this issue once you've seen it." \
+              || echo "couldn't open an issue for: $line"
+          done < /tmp/alerts.txt
+
       - name: Save price history and reference files to the data branch
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p /tmp/data
           cp _site/prices_history.json /tmp/data/
+          cp /tmp/alerts_state.json /tmp/data/ 2>/dev/null || true
           for f in mtg_lookup_1.csv scryfall_prices.json scryfall_oracle_trimmed.json card_images.json; do
             if [ -f "ref/$f" ]; then gzip -9 -c "ref/$f" > "/tmp/data/$f.gz"; fi
           done
