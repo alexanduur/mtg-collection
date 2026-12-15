@@ -1254,6 +1254,8 @@ PAGE = r"""<!DOCTYPE html>
   .deck-cmdr figure.companion .lbl { color: #b9d8a6; }
   .deck-cmdr figure.companion .frame { box-shadow: 0 0 0 2px #8fbf73, 0 6px 22px rgba(0,0,0,.55); }
   .deck-need { color: var(--gold); font-weight: 700; }
+  .deck-search { width: min(100%, 26rem); margin: .6rem 0 0; }
+  .deck-search-note { margin: .3rem 0 0; min-height: 1em; }
   .rules-panel { border: 1px solid #8fbf73; border-radius: 6px; padding: .7rem 1rem; margin: .8rem 0 1.2rem; background: rgba(23,29,36,.85); }
   .rules-panel h3 { margin: 0 0 .4rem; font-weight: 400; font-size: 1rem; color: #b9d8a6; }
   .rule-line { font-size: .9rem; padding: .2rem 0; } .rule-line.warn { color: var(--red); } .rule-line.near { color: var(--text-dim); }
@@ -2540,6 +2542,13 @@ function renderDeck(deck) {
     body.appendChild(g);
   }
 
+  // search inside this deck (same search words as the collection: name, text, t:cat, o:vibranium ...)
+  const dq = document.createElement('input');
+  dq.type = 'search'; dq.className = 'deck-search'; dq.placeholder = 'Search this deck, e.g. vibranium, t:cat, o:token';
+  dq.value = DECK_SEARCH[deck.sheet] || ''; dq.autocomplete = 'off';
+  body.appendChild(dq);
+  const dqNote = document.createElement('p'); dqNote.className = 'pr-sub deck-search-note'; body.appendChild(dqNote);
+  const searchable = [];      // [section title, grid, [[figure, card], ...]]
   order.forEach(section => {
     const cards = bySection.get(section);
     const title = document.createElement('h3');
@@ -2548,9 +2557,25 @@ function renderDeck(deck) {
     body.appendChild(title);
     const g = document.createElement('div');
     g.className = 'grid small';
-    cards.forEach(c => g.appendChild(fig(c)));
+    const figs = cards.map(c => { const f = fig(c); g.appendChild(f); return [f, c]; });
     body.appendChild(g);
+    searchable.push([title, g, figs, section]);
   });
+  const runSearch = () => {
+    const raw = dq.value.trim(); DECK_SEARCH[deck.sheet] = dq.value;
+    const terms = raw ? parseQuery(raw) : [];
+    let hits = 0;
+    searchable.forEach(([title, g, figs, section]) => {
+      let n = 0;
+      figs.forEach(([f, c]) => { const ok = !terms.length || matches(c, terms); f.style.display = ok ? '' : 'none'; if (ok) n += c.q; });
+      title.style.display = g.style.display = n ? '' : 'none';
+      title.textContent = `${section} (${n})`;
+      hits += n;
+    });
+    dqNote.textContent = raw ? (hits ? `${hits} card${hits === 1 ? '' : 's'} in this deck match \u201c${raw}\u201d` : `Nothing in this deck matches \u201c${raw}\u201d`) : '';
+  };
+  let dqT; dq.oninput = () => { clearTimeout(dqT); dqT = setTimeout(runSearch, 120); };
+  if (dq.value) runSearch();
 
   if (deck.side.length) {
     const title = document.createElement('h3');
@@ -2564,6 +2589,7 @@ function renderDeck(deck) {
   }
 }
 let CURRENT_DECK = null;
+const DECK_SEARCH = {};
 
 function pendingPanel(deck) {
   const ed = editsFor(deck);
