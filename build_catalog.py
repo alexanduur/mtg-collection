@@ -2405,6 +2405,7 @@ function renderDeck(deck) {
     const out = ed.out[c.n] || 0;
     const actions = editable ? [
       ['Replace this card', () => openCardPicker(deck, c), 'primary'],
+      ...(ownedPrintings(c.n).length > 1 ? [['Change printing', () => pickPrinting(deck, c, c, { swap: true })]] : []),
       [out ? 'Keep it (undo remove)' : 'Remove from deck', () => { if (out) delete ed.out[c.n]; else ed.out[c.n] = c.q; renderDeck(deck); }, out ? '' : 'danger'],
     ] : null;
     const f = cardFigure(c, { onClick: () => openDetail(c, { actions }), binderSpotMark: true });
@@ -2590,9 +2591,12 @@ function builtDecksWith(name, set, cn) {
   });
   return out;
 }
-function pickPrinting(deck, replacing, c) {
+function pickPrinting(deck, replacing, c, opts) {
+  const swap = !!(opts && opts.swap);     // just changing which printing of a card in the deck
   const prints = ownedPrintings(c.n);
+  const isCur = p => swap && String(p.s).toUpperCase() === String(c.s || '').split(',')[0].trim().toUpperCase() && String(p.cn).trim() === String(c.cn || '').split(',')[0].trim();
   const finish = p => {
+    if (isCur(p)) { el('prints').close(); return; }
     const ed = editsFor(deck);
     if (replacing) ed.out[replacing.n] = replacing.q;
     const own = ownedInfo(c.n);
@@ -2604,12 +2608,14 @@ function pickPrinting(deck, replacing, c) {
   if (prints.length <= 1) { finish(prints[0] || { s: c.s, cn: c.cn }); return; }
   const grid = el('ppGrid');
   const saved = { q: el('ppSearch') ? el('ppSearch').value : '', scroll: el('prints').scrollTop };
+  if (el('ppDone')) el('ppDone').style.display = 'none';
   ['ppColor', 'ppType', 'ppMv', 'ppRarity', 'ppSort'].forEach(id => { if (el(id)) saved[id] = el(id).value; });
-  const back = el('ppBack'); back.style.display = '';
+  const back = el('ppBack'); back.style.display = swap ? 'none' : '';
   back.onclick = () => openCardPicker(deck, replacing, saved);
+  if (!el('prints').open) el('prints').showModal();
   el('prints').scrollTop = 0;
   el('ppTitle').textContent = `Which ${c.n}?`;
-  el('ppNote').textContent = `You own ${prints.length} printings. Tap the one going in the deck.`;
+  el('ppNote').textContent = swap ? `You own ${prints.length} printings. Tap the one you want in this deck instead.` : `You own ${prints.length} printings. Tap the one going in the deck.`;
   if (el('ppSearch')) el('ppSearch').style.display = 'none';
   if (el('ppFilters')) el('ppFilters').style.display = 'none';
   grid.innerHTML = '';
@@ -2617,9 +2623,14 @@ function pickPrinting(deck, replacing, c) {
     const src = p.img || `https://api.scryfall.com/cards/${encodeURIComponent(p.s.toLowerCase())}/${encodeURIComponent(p.cn)}?format=image&version=small`;
     const f = cardFigure(Object.assign({}, c, { i: src, th: src, s: p.s, cn: p.cn }), { qtyBadge: false, small: true, onClick: () => finish(p) });
     const cap = document.createElement('div'); cap.className = 'reason'; cap.textContent = `${p.s} #${p.cn}`; f.append(cap);
+    if (isCur(p)) {
+      const t = document.createElement('span'); t.className = 'pend-tag in'; t.textContent = 'IN THIS DECK';
+      f.querySelector('.fwrap').append(t);
+    }
     const used = builtDecksWith(c.n, p.s, p.cn);
     if (used.length) {
       const b = document.createElement('span'); b.className = 'pend-tag built'; b.textContent = used.map(u => u.label.toUpperCase()).join(' \u00b7 ');
+      if (isCur(p)) b.style.top = '1.7rem';
       b.title = 'This printing is in your built ' + used.map(u => u.label).join(' and ') + ' deck';
       f.querySelector('.fwrap').append(b);
       const sub = document.createElement('div'); sub.className = 'reason built-note';

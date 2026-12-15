@@ -154,7 +154,12 @@ def main():
         outs = [d[2:] for d in done if d.startswith("−")]
         ins = [d[2:].split(" (")[0] for d in done if d.startswith("+")]
         comp = [d[len("companion: "):] for d in done if d.startswith("companion: ")]
-        if comp and not outs and not ins:
+        same = [n for n in ins if n in outs]
+        outs = [n for n in outs if n not in same]
+        ins = [n for n in ins if n not in same]
+        if same and not outs and not ins and not comp:
+            fh.write(f"{sheet}: different printing of {', '.join(same)}")
+        elif comp and not outs and not ins:
             fh.write(f"{sheet}: {comp[0]} is now the companion")
         elif outs and ins:
             fh.write(f"{sheet}: swap {', '.join(outs)} for {', '.join(ins)}")
