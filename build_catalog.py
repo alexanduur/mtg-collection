@@ -643,6 +643,33 @@ def enrich_decks(decks, by_key, by_name, by_name_all):
 BINDER_SHEET = "Chocobo Binder"
 
 
+def deck_updates(decks, xlsx_path):
+    """When each deck tab last changed, from the commit history of the workbook (commit messages
+    name the deck, e.g. "Arahbo Commander: swap ..."). Decks the history never names get no date."""
+    import subprocess
+    from datetime import datetime, timezone
+    try:
+        out = subprocess.run(["git", "log", "--format=%cI%x09%s", "--", os.path.basename(xlsx_path)],
+                             cwd=os.path.dirname(os.path.abspath(xlsx_path)) or ".",
+                             capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        return
+    log = []
+    for line in out.splitlines():
+        when, _, subject = line.partition("\t")
+        try:
+            # only the part before the colon names the deck ("Arahbo Commander: swap ...")
+            log.append((datetime.fromisoformat(when).astimezone(timezone.utc), subject.split(":")[0].lower()))
+        except ValueError:
+            continue
+    for d in decks:
+        names = {str(d.get("sheet") or "").lower(), deck_label(d.get("sheet") or "").lower()}
+        names.discard("")
+        hit = next((w for w, subj in log if any(n in subj for n in names)), None)   # newest first
+        if hit:
+            d["upd"] = hit.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def deck_label(sheet):
     """Short deck name for the binder overlay: 'Jodah Commander' -> 'Jodah'."""
     s = str(sheet or "").strip()
@@ -2286,12 +2313,14 @@ function buildDeckPicker() {
   let last = null;
   try { last = localStorage.getItem('lastDeck'); } catch (e) {}
   const lastI = DECKS.findIndex(d => keyOf(d) === last);
-  const order = DECKS.map((d, i) => i);
-  if (lastI > 0) { order.splice(lastI, 1); order.unshift(lastI); }
+  // most recently changed decks first (decks never changed keep the spreadsheet's tab order, after them)
+  const order = DECKS.map((d, i) => i).sort((a, b) => (DECKS[b].upd || '').localeCompare(DECKS[a].upd || '') || a - b);
+  if (lastI >= 0) { order.splice(order.indexOf(lastI), 1); order.unshift(lastI); }
+  const fmtDay = iso => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   order.forEach(i => {
     const d = DECKS[i];
     const o = document.createElement('option');
-    o.value = i; o.textContent = `${d.sheet} \u2014 ${d.name}`;
+    o.value = i; o.textContent = `${d.sheet} \u2014 ${d.name}${d.upd ? ' \u00b7 updated ' + fmtDay(d.upd) : ''}`;
     picker.appendChild(o);
   });
   picker.onchange = () => {
@@ -4427,6 +4456,7 @@ def main():
 
     decks = parse_decks(wb)
     decks = enrich_decks(decks, by_key, by_name, by_name_all)
+    deck_updates(decks, args.xlsx)
     print(f"  found {len(decks)} deck(s): " + ", ".join(f'{d["sheet"]}\u2192{d["name"]}' for d in decks[:6]) +
           (" ..." if len(decks) > 6 else ""))
 
