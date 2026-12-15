@@ -480,6 +480,11 @@ def build_collection_records(collection, by_key, by_name, by_name_all):
         j["ph"] = physical_sections(rec)
         if not j["cn"]:
             j["cn"] = str(rec.get("Collector #") or "")
+        # every printing in this row, e.g. a merged "CMM, FDN" / "32, 497" row -> [["CMM","32"],["FDN","497"]]
+        ss = [x.strip().upper() for x in split_multi(rec.get("Set"))]
+        ns = [x.strip() for x in str(rec.get("Collector #") or "").split(",") if x.strip()]
+        if len(ss) > 1 or len(ns) > 1:
+            j["pr"] = [[ss[i] if i < len(ss) else (ss[0] if ss else ""), n] for i, n in enumerate(ns)]
         if not j["m"]:
             j["m"] = str(rec.get("Mana") or "")
         records.append(j)
@@ -1940,13 +1945,17 @@ function copiesText(c) {
   if (!rows.length) return String(c.q);
   const total = rows.reduce((t, x) => t + x.q, 0);
   const set = String(c.s || '').split(',')[0].trim().toUpperCase(), num = String(c.cn || '').split(',')[0].trim();
-  const has = x => { const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
-                     return ns.some((n, k) => n === num && (ss[k] || ss[0]) === set); };
+  const has = x => rowPrints(x).some(([ps, pn]) => ps === set && pn === num);
   const mine = rows.filter(has), others = rows.filter(x => !has(x));
   const here = mine.reduce((t, x) => t + x.q, 0);
-  const otherList = others.flatMap(x => { const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
-                                          return ns.map((n, k) => `${ss[k] || ss[0]} #${n}`); });
-  if (!others.length) return `${total}`;
+  // a merged row holds several printings with one shared count
+  const otherList = [...new Set(rows.flatMap(x => rowPrints(x)).filter(([ps, pn]) => !(ps === set && pn === num)).map(([ps, pn]) => `${ps} #${pn}`))];
+  if (!otherList.length) return `${total}`;
+  if (mine.some(x => rowPrints(x).length > 1)) {
+    const merged = mine.filter(x => rowPrints(x).length > 1);
+    const mq = merged.reduce((t, x) => t + x.q, 0);
+    return `<b>${total}</b> in all <span class="pr-sub">(${mq} between ${esc(rowPrints(merged[0]).map(([a, b]) => a + ' #' + b).join(' and '))}${others.length ? ', plus ' + esc(others.flatMap(x => rowPrints(x)).map(([a, b]) => a + ' #' + b).join(', ')) : ''})</span>`;
+  }
   return `${here || 0} of this printing &middot; <b>${total}</b> in all <span class="pr-sub">(also ${esc(otherList.join(', '))})</span>`;
 }
 function openDetail(c, opts) {
@@ -2023,8 +2032,7 @@ function whereIs(c) {
   const perPrint = {};
   built.forEach(b => b.es.forEach(x => { const k = prKey(x); perPrint[k] = (perPrint[k] || 0) + (x.q || 1); }));
   const ownedOf = k => { const [ps, pn] = k.split(' ');
-    return owned.filter(x => { const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
-                               return ns.some((n, j) => n === pn && (ss[j] || ss[0]) === ps); }).reduce((t, x) => t + x.q, 0); };
+    return owned.filter(x => rowPrints(x).some(([a, b]) => a === ps && b === pn)).reduce((t, x) => t + x.q, 0); };
   // more decks than copies of a printing = a shared copy, so cap at what you own
   Object.keys(perPrint).forEach(k => { const o = ownedOf(k); if (o) perPrint[k] = Math.min(perPrint[k], o); });
   const builtCopies = Object.values(perPrint).reduce((s, q) => s + q, 0);
@@ -2659,11 +2667,17 @@ function openCardPicker(deck, replacing, restore) {
   if (restore) setTimeout(() => { dlgP.scrollTop = restore.scroll || 0; }, 0);
   else setTimeout(() => q.focus(), 50);
 }
+// [[SET, NUM], ...] for a Collection row: its exact printings (merged rows list several)
+function rowPrints(x) {
+  if (x.pr) return x.pr;
+  const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim()).filter(Boolean);
+  return ns.map((n, k) => [ss[k] || ss[0], n]);
+}
 function ownedPrintings(name) {
   const out = [], seen = new Set();
   CARDS.filter(x => x.n === name).forEach(x => {
-    String(x.cn || '').split(',').map(n => n.trim()).filter(Boolean).forEach((n, k) => {
-      const set = String(x.s || '').toUpperCase(), key = set + ' ' + n;
+    rowPrints(x).forEach(([set, n], k) => {
+      const key = set + ' ' + n;
       if (seen.has(key)) return;
       seen.add(key);
       out.push({ s: set, cn: n, c: x, img: k === 0 ? (x.th || x.i) : '' });
