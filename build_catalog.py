@@ -2161,6 +2161,13 @@ fillSelect(el('phys'),   ['FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FDN',
    - a leading minus excludes: -creature                                              */
 function parseQuery(raw) {
   const terms = [];
+  // plain-word mana: "add green" finds Add {G}, "add any" finds "add one mana of any color", "tap for mana" finds {T}: Add
+  const SYM = { white: 'w', blue: 'u', black: 'b', red: 'r', green: 'g', colorless: 'c', colourless: 'c' };
+  raw = String(raw || '')
+    .replace(/(?<!")\badd\s+(white|blue|black|red|green|colorless|colourless)\b/gi, (m, c) => `"add {${SYM[c.toLowerCase()]}}"`)
+    .replace(/(?<!")\badd\s+\{([wubrgc])\}/gi, (m, c) => `"add {${c.toLowerCase()}}"`)
+    .replace(/(?<!")\badd\s+any\b/gi, '"add one mana of any"')
+    .replace(/(?<!")\btap for mana\b/gi, '"{t}: add"');
   const re = /(-?)(?:(t|o|n):)?(?:"([^"]+)"|(\S+))/gi;
   let m;
   while ((m = re.exec(raw || '')) !== null) {
