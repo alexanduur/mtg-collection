@@ -6,6 +6,7 @@ to that deck's sheet in mtg_collection.xlsx.
 Lines it reads (everything else in the issue is ignored):
     - out: Card Name
     - in: Card Name [SET NUM]
+    - built: yes | no   (yes = physically put together from owned cards; no = taken apart / list only)
     - companion: Card Name [SET NUM]   (sets the Deck Info "Companion" line; takes the card out of the 100 if it's there)
 Only decks laid out as a flat list (Qty | Card | Set | Collector # | ... | Deck Info) can be edited.
 The Deck Info panel in columns K-L is left exactly where it is.
@@ -19,7 +20,7 @@ import sys
 import openpyxl
 
 XLSX = "mtg_collection.xlsx"
-LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in|companion)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
+LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in|companion|built)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
                   r"(?:\s+\[(?P<set>[A-Za-z0-9]{2,6})\s+(?P<num>[^\]]+)\])?\s*$", re.I)
 CARD_COLS = 10          # A-J: Qty, Card, Set, Collector #, Color, Mana, Rarity, Type, Legality, Pulled from
 
@@ -75,7 +76,12 @@ def main():
 
     done, problems = [], []
     companion = None
+    built = None
     for op in ops:
+        if op["op"] == "built":
+            built = op["name"].strip().lower().startswith("y")
+            done.append("built" if built else "taken apart")
+            continue
         if op["op"] == "companion":
             # a companion lives outside the 100
             for vals in rows:
@@ -134,6 +140,13 @@ def main():
         for c in range(CARD_COLS):
             ws.cell(r, c + 1).value = vals[c]
     total = sum(int(v[0] or 0) for v in rows)
+    if built is not None:
+        info_rows = [r for r in range(2, ws.max_row + 2) if ws.cell(r, 11).value]
+        row = next((r for r in info_rows if str(ws.cell(r, 11).value).strip().lower() == "source"), None)
+        if row is None:
+            row = (max(info_rows) + 1) if info_rows else 2
+            ws.cell(row, 11).value = "Source"
+        ws.cell(row, 12).value = "Built from owned cards (binder, boxes and precons)" if built else "List only (not built yet)"
     if companion:
         label = companion["name"] + (f" ({companion['set']} {companion['num']})" if companion["set"] else "") + " \u2014 outside the 100"
         info_rows = [r for r in range(2, ws.max_row + 2) if ws.cell(r, 11).value]
@@ -157,7 +170,11 @@ def main():
         same = [n for n in ins if n in outs]
         outs = [n for n in outs if n not in same]
         ins = [n for n in ins if n not in same]
-        if same and not outs and not ins and not comp:
+        if "built" in done and len(done) == 1:
+            fh.write(f"{sheet}: physically put together (cards out of the binder and boxes)")
+        elif "taken apart" in done and len(done) == 1:
+            fh.write(f"{sheet}: taken apart (cards go back to the binder and boxes)")
+        elif same and not outs and not ins and not comp:
             fh.write(f"{sheet}: different printing of {', '.join(same)}")
         elif comp and not outs and not ins:
             fh.write(f"{sheet}: {comp[0]} is now the companion")

@@ -35,8 +35,12 @@ Deck Info "Companion" line and takes the card out of the 100. The deck page show
 beside the commander and has a "Rules you could use" panel (companions whose rule the deck meets or
 nearly meets, Partner / Background / Friends forever / Doctor's companion options from the collection).
 When reviewing a deck, also flag any rules the owner could be taking advantage of - he has asked for this.
-Only precons and decks whose Source starts "Built from owned cards" (Jodah, Najeela) physically
-exist; list-only tabs (e.g. Arahbo) don't hold any cards.
+Only precons and decks whose Source starts "Built from owned cards" (Jodah, Najeela, Arahbo) physically
+exist; list-only tabs (e.g. Elves, Yuna Bant) don't hold any cards. The deck page's "I'm putting this deck
+together" / "I took this deck apart" button sends "- built: yes|no", which sets that Source line.
+A built deck's "Pulled from" column says where each copy came from; a copy from the boxes ("Boxes"/"Loose")
+or a precon doesn't empty a binder pocket. When building a deck, use free copies first (not ones in other
+built decks), loose before precon copies.
 
 ## What's new
 `changes.py` builds the What's new tab from the commit history of `mtg_collection.xlsx`, so the

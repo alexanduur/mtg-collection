@@ -560,6 +560,7 @@ def parse_simple_list_deck(ws):
     type_col = find("Type")
     num_col = find("Collector #")
     info_col = find("Deck Info")
+    pulled_col = find("Pulled from")
 
     info = {}
     if info_col is not None:
@@ -581,7 +582,9 @@ def parse_simple_list_deck(ws):
         else:
             section = "Other"
         num = r[num_col] if num_col is not None and num_col < len(r) else None
-        main.append({"section": section, "qty": qty, "name": name, "set": set_, "num": num, "notes": ""})
+        pulled = r[pulled_col] if pulled_col is not None and pulled_col < len(r) else None
+        main.append({"section": section, "qty": qty, "name": name, "set": set_, "num": num, "notes": "",
+                     "pulled": str(pulled or "")})
 
     name = info.get("Name") or ws.title
     blurb = info.get("Strategy") or info.get("Commander text") or ""
@@ -618,6 +621,8 @@ def enrich_decks(decks, by_key, by_name, by_name_all):
                 if not j["cn"] and entry.get("num"):
                     j["cn"] = str(entry["num"])
                 j["section"] = entry.get("section", "")
+                if entry.get("pulled"):
+                    j["pulled"] = entry["pulled"]
                 j["notes"] = entry.get("notes", "")
                 enriched.append(j)
             deck[side_key] = enriched
@@ -656,12 +661,17 @@ def is_formed(deck):
 def deck_index(decks):
     """{front-face name, lowercased: {deck label: copies}} for every card in a physically built deck."""
     idx = {}
+    precons = {str(d.get("sheet") or "").lower() for d in decks or [] if is_precon(d)}
     for d in decks or []:
         if is_precon(d) or not is_formed(d):
             continue
         label = deck_label(d.get("sheet") or d.get("name"))
         for part in ("main", "side"):
             for c in d.get(part) or []:
+                # a copy taken from the boxes or from a precon doesn't empty a binder pocket
+                pf = str(c.get("pulled") or "").split(" \u00b7 ")[0].strip().lower()
+                if pf and (pf.startswith("boxes") or pf.startswith("loose") or pf in precons):
+                    continue
                 key = str(c.get("n") or c.get("name") or "").split(" // ")[0].strip().lower()
                 if not key:
                     continue
@@ -2394,6 +2404,22 @@ function renderDeck(deck) {
     addB.onclick = () => openCardPicker(deck, null);
     bar.append(addB);
     body.append(bar);
+  }
+  // physically putting a list-only Commander deck together (or taking a built one apart)
+  if (editable && cmdNames.length && !outN && !inN && deckKind(deck) !== 'precon') {
+    const isBuilt = deckKind(deck) === 'built deck';
+    const bb = document.createElement('button'); bb.type = 'button'; bb.className = 'btn' + (isBuilt ? '' : ' primary');
+    bb.textContent = isBuilt ? 'I took this deck apart' : 'I\u2019m putting this deck together';
+    bb.title = isBuilt ? 'Its cards go back to the binder and boxes' : 'Marks its cards as out of the binder and boxes, like Jodah and Najeela';
+    bb.onclick = () => {
+      const msg = isBuilt ? `Mark ${deck.sheet} as taken apart? Its cards will show as back in the binder and boxes.`
+                          : `Mark ${deck.sheet} as physically put together? Its cards will show as out of the binder and in this deck.`;
+      if (!confirm(msg)) return;
+      const body = `Changes to ${deck.sheet}:\n\n- built: ${isBuilt ? 'no' : 'yes'}\n`;
+      window.open(`https://github.com/${REPO}/issues/new?title=${encodeURIComponent('Deck edit: ' + deck.sheet)}&body=${encodeURIComponent(body)}`, '_blank');
+    };
+    const bar = body.querySelector('.deck-actions') || body.appendChild(Object.assign(document.createElement('div'), { className: 'deck-actions' }));
+    bar.append(bb);
   }
   if (outN || inN) body.append(pendingPanel(deck));
   // rules check on the deck as it would be after pending changes (commander included, companion excluded)
