@@ -615,6 +615,8 @@ def enrich_decks(decks, by_key, by_name, by_name_all):
                 j = to_card_json(str(entry["name"]).strip(), card, entry["qty"])
                 if not j["s"] and entry.get("set"):
                     j["s"] = str(entry["set"])
+                if not j["cn"] and entry.get("num"):
+                    j["cn"] = str(entry["num"])
                 j["section"] = entry.get("section", "")
                 j["notes"] = entry.get("notes", "")
                 enriched.append(j)
@@ -1462,6 +1464,7 @@ PAGE = r"""<!DOCTYPE html>
   .pend-tag.used { background: var(--grey); }
   .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
   .pend-tag.out { background: var(--red); } .pend-tag.in { background: var(--green); }
+  .pend-tag.built { background: var(--gold); } .reason.built-note { color: var(--gold); font-size: .8rem; }
   .pend-panel { border: 1px solid var(--gold); border-radius: 6px; padding: .8rem 1rem; margin: .8rem 0 1.2rem; background: rgba(23,29,36,.85); }
   .pend-panel h3 { margin: 0 0 .4rem; font-weight: 400; font-size: 1rem; color: var(--gold); }
   .pend-line { font-size: .9rem; padding: .1rem 0; } .pend-line.out { color: var(--red); } .pend-line.in { color: var(--green); }
@@ -2419,6 +2422,25 @@ function ownedPrintings(name) {
   });
   return out;
 }
+// physically built decks (Jodah, Najeela) that hold this exact printing
+function builtDecksWith(name, set, cn) {
+  const front = x => String(x || '').split(' // ')[0].trim().toLowerCase();
+  const nm = front(name), out = [];
+  DECKS.forEach(d => {
+    if (deckKind(d) !== 'built deck') return;
+    const q = [...(d.main || []), ...(d.side || [])]
+      .filter(x => {
+        if (front(x.n) !== nm) return false;
+        // merged rows list several printings ("CMM, FDN" / "32, 497"); match any of them
+        const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
+        const want = String(set).split(',').map(v => v.trim().toUpperCase());
+        return ns.some((n, k) => n === String(cn).trim() && want.includes(ss[k] || ss[0]));
+      })
+      .reduce((t, x) => t + (x.q || 1), 0);
+    if (q) out.push({ label: String(d.sheet || d.name).replace(/\s+Commander$/i, ''), q });
+  });
+  return out;
+}
 function pickPrinting(deck, replacing, c) {
   const prints = ownedPrintings(c.n);
   const finish = p => {
@@ -2440,6 +2462,15 @@ function pickPrinting(deck, replacing, c) {
     const src = p.img || `https://api.scryfall.com/cards/${encodeURIComponent(p.s.toLowerCase())}/${encodeURIComponent(p.cn)}?format=image&version=small`;
     const f = cardFigure(Object.assign({}, c, { i: src, th: src, s: p.s, cn: p.cn }), { qtyBadge: false, small: true, onClick: () => finish(p) });
     const cap = document.createElement('div'); cap.className = 'reason'; cap.textContent = `${p.s} #${p.cn}`; f.append(cap);
+    const used = builtDecksWith(c.n, p.s, p.cn);
+    if (used.length) {
+      const b = document.createElement('span'); b.className = 'pend-tag built'; b.textContent = used.map(u => u.label.toUpperCase()).join(' \u00b7 ');
+      b.title = 'This printing is in your built ' + used.map(u => u.label).join(' and ') + ' deck';
+      f.querySelector('.fwrap').append(b);
+      const sub = document.createElement('div'); sub.className = 'reason built-note';
+      sub.textContent = 'In ' + used.map(u => u.label + (u.q > 1 ? ` (${u.q})` : '')).join(' & ');
+      f.append(sub);
+    }
     grid.append(f);
   });
 }
