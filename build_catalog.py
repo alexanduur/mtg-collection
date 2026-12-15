@@ -3255,6 +3255,29 @@ function bapply() {
   bdraw();
 }
 
+// which built decks (Jodah, Najeela, Arahbo...) hold a card, and how many of your copies are still free
+function builtUse(name) {
+  const nm = frontLc(name);
+  const prKey = x => String(x.s || '').split(',')[0].trim().toUpperCase() + ' ' + String(x.cn || '').split(',')[0].trim();
+  const labels = [], perPrint = {};
+  DECKS.forEach(d => {
+    if (deckKind(d) !== 'built deck') return;
+    const es = [...(d.main || []), ...(d.side || [])].filter(x => frontLc(x.n) === nm);
+    if (!es.length) return;
+    labels.push(String(d.sheet).replace(/\s+Commander$/i, ''));
+    es.forEach(x => { const k = prKey(x); perPrint[k] = (perPrint[k] || 0) + (x.q || 1); });
+  });
+  if (!labels.length) return null;
+  const rows = CARDS.filter(x => frontLc(x.n) === nm);
+  const owned = rows.reduce((t, x) => t + x.q, 0);
+  // a printing used by more decks than you have copies of it is one shared copy
+  const used = Object.entries(perPrint).reduce((t, [k, q]) => {
+    const [ps, pn] = k.split(' ');
+    const own = rows.filter(x => rowPrints(x).some(([a, b]) => a === ps && b === pn)).reduce((s, x) => s + x.q, 0);
+    return t + (own ? Math.min(q, own) : q);
+  }, 0);
+  return { labels, free: Math.max(0, owned - used), owned };
+}
 function bdraw() {
   const grid = el('bgrid');
   const slice = bview.slice(bdrawn, bdrawn + 60);
@@ -3267,6 +3290,17 @@ function bdraw() {
       const cap = document.createElement('div'); cap.className = 'reason';
       cap.textContent = `${c.n} \u00b7 ${c.ci || 'colorless'}`;
       fig.append(cap);
+    }
+    // already in a built deck: say which, and whether you have a free copy
+    const bu = builtUse(c.n);
+    if (bu) {
+      const t = document.createElement('span'); t.className = 'pend-tag built';
+      t.textContent = 'IN ' + bu.labels.join(' \u00b7 ').toUpperCase();
+      fig.querySelector('.fwrap').append(t);
+      const cap = document.createElement('div'); cap.className = 'reason built-note';
+      cap.textContent = bu.free ? `${bu.free} free cop${bu.free === 1 ? 'y' : 'ies'}` : 'no free copy \u2014 would be shared';
+      fig.append(cap);
+      fig.title += ` \u2014 in ${bu.labels.join(' & ')}${bu.free ? `, ${bu.free} free` : ', no free copy'}`;
     }
     frag.appendChild(fig);
   });
