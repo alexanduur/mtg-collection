@@ -1268,9 +1268,9 @@ PAGE = r"""<!DOCTYPE html>
 
   /* ---- deck viewer ---- */
   .deck-head { margin-bottom: 1.4rem; }
-  .deck-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2rem; align-items: start; }
-  .deck-top.no-cmdr { grid-template-columns: minmax(0, 1fr); }
-  .deck-cmdr { display: flex; gap: 1rem; }
+  .deck-top { display: block; }
+  .deck-cmdr { display: flex; gap: 1rem; float: right; margin: 0 0 1rem 2rem; }
+  #view-decks .section-title, #view-decks .pend-panel, #view-decks .rules-panel { display: flow-root; }
   .deck-cmdr:empty { display: none; }
   .deck-cmdr figure { width: 250px; margin: 0; }
   .deck-cmdr .lbl { display: block; text-align: center; color: var(--gold); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; margin-bottom: .4rem; }
@@ -1287,8 +1287,7 @@ PAGE = r"""<!DOCTYPE html>
   .rules-panel h3 { margin: 0 0 .4rem; font-weight: 400; font-size: 1rem; color: #b9d8a6; }
   .rule-line { font-size: .9rem; padding: .2rem 0; } .rule-line.warn { color: var(--red); } .rule-line.near { color: var(--text-dim); }
   @media (max-width: 860px) {
-    .deck-top { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-    .deck-cmdr { order: -1; justify-content: center; }
+    .deck-cmdr { float: none; margin: 0 0 1rem; justify-content: center; }
     .deck-cmdr figure { width: min(46vw, 200px); }
     .deck-cmdr figure.companion { width: min(30vw, 130px); }
   }
@@ -1723,12 +1722,12 @@ PAGE = r"""<!DOCTYPE html>
 
   <section id="view-decks" hidden>
     <div class="deck-head deck-top" id="deckTop">
+      <div class="deck-cmdr" id="deckCmdr"></div>
       <div class="deck-text">
         <h2 id="deckName"></h2>
         <p id="deckBlurb"></p>
         <div class="deck-info" id="deckInfo"></div>
       </div>
-      <div class="deck-cmdr" id="deckCmdr"></div>
     </div>
     <div id="deckBody"></div>
   </section>
@@ -2555,6 +2554,17 @@ function renderDeck(deck) {
     ] : null;
     const f = cardFigure(c, { onClick: () => openDetail(c, { actions }), binderSpotMark: true });
     if (art) f.classList.add('foil-art');
+    // a precon card that's been pulled into a built deck: greyed out, with where it went
+    if (deckKind(deck) === 'precon' && !isBasic(c.n)) {     // basics aren't tracked, so they can't be counted
+      const st = preconState(c.n)[deck.sheet];
+      if (st && st.left < st.n) {
+        if (!st.left) f.classList.add('pick-used');
+        const b = document.createElement('span'); b.className = 'pend-tag used';
+        b.textContent = 'IN ' + st.takers.join(' \u00b7 ').toUpperCase() + (st.left ? ` (${st.n - st.left} of ${st.n})` : '');
+        f.querySelector('.fwrap').append(b);
+        f.title = `${c.n} \u2014 taken out for ${st.takers.join(' & ')}`;
+      }
+    }
     if (out) { f.classList.add('pend-out'); const b = document.createElement('span'); b.className = 'pend-tag out'; b.textContent = 'OUT'; f.querySelector('.fwrap').append(b); }
     return f;
   };
@@ -2784,6 +2794,42 @@ function copySource(name, set, cn, exceptSheet) {
   }
   const p = precons.find(p => p.n - (taken[p.d.sheet] || 0) > 0);
   return p ? p.d.sheet + ' precon' : 'another deck (it would be shared)';
+}
+// for one card name: what each precon still holds, and which built decks took its copies
+function preconState(name) {
+  const nm = frontLc(name);
+  const prKey = x => String(x.s || '').split(',')[0].trim().toUpperCase() + ' ' + String(x.cn || '').split(',')[0].trim();
+  const base = x => String(x.pulled || '').split(' \u00b7 ')[0].trim();
+  const owned = CARDS.filter(x => frontLc(x.n) === nm).reduce((t, x) => t + x.q, 0);
+  const built = [], pre = {};
+  DECKS.forEach(d => {
+    const kind = deckKind(d);
+    if (!kind) return;
+    const es = [...(d.main || []), ...(d.side || [])].filter(x => frontLc(x.n) === nm);
+    if (!es.length) return;
+    if (kind === 'precon') pre[d.sheet] = { n: es.reduce((t, x) => t + (x.q || 1), 0), keys: new Set(es.map(prKey)), takers: [] };
+    else es.forEach(x => built.push({ label: String(d.sheet).replace(/\s+Commander$/i, ''), x }));
+  });
+  // copies a built deck says it took from a precon
+  const perPrint = {}, claimed = new Set();
+  built.forEach(b => {
+    const k = prKey(b.x), o = base(b.x);
+    if (pre[o]) { if (!pre[o].takers.includes(b.label)) pre[o].takers.push(b.label); claimed.add(k + '|' + o); }
+    perPrint[k] = (perPrint[k] || 0) + (b.x.q || 1);
+  });
+  Object.entries(pre).forEach(([sheet, p]) => { p.left = Math.max(0, p.n - p.takers.length); });
+  // older built decks that don't say: if the copies don't add up, they came from a precon with that printing
+  const builtCopies = Object.values(perPrint).reduce((t, q) => t + q, 0);
+  let over = Object.values(pre).reduce((t, p) => t + p.left, 0) + builtCopies - owned;
+  Object.entries(pre).forEach(([sheet, p]) => {
+    if (over <= 0 || !p.left) return;
+    const who = built.filter(b => !pre[base(b.x)] && p.keys.has(prKey(b.x))).map(b => b.label);
+    if (!who.length) return;
+    const t = Math.min(over, p.left);
+    p.left -= t; over -= t;
+    who.forEach(l => { if (!p.takers.includes(l)) p.takers.push(l); });
+  });
+  return pre;
 }
 function pickPrinting(deck, replacing, c, opts) {
   const swap = !!(opts && opts.swap);     // just changing which printing of a card in the deck
