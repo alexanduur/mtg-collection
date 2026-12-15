@@ -2710,16 +2710,38 @@ function builtDecksWith(name, set, cn) {
   });
   return out;
 }
+// where to get a free copy of this exact printing: a precon that still holds one, the binder, or the boxes
+function copySource(name, set, cn, exceptSheet) {
+  const nm = frontLc(name), S = String(set).toUpperCase(), N = String(cn).trim();
+  const same = x => frontLc(x.n) === nm && String(x.s || '').split(',')[0].trim().toUpperCase() === S && String(x.cn || '').split(',')[0].trim() === N;
+  const built = DECKS.filter(d => deckKind(d) === 'built deck' && d.sheet !== exceptSheet).flatMap(d => [...(d.main || []), ...(d.side || [])].filter(same));
+  const taken = {};
+  built.forEach(x => { const o = String(x.pulled || '').split(' \u00b7 ')[0].trim(); taken[o] = (taken[o] || 0) + (x.q || 1); });
+  const own = CARDS.filter(x => frontLc(x.n) === nm && rowPrints(x).some(([a, b]) => a === S && b === N)).reduce((t, x) => t + x.q, 0);
+  const precons = DECKS.filter(d => deckKind(d) === 'precon').map(d => ({ d, n: [...(d.main || []), ...(d.side || [])].filter(same).reduce((t, x) => t + (x.q || 1), 0) })).filter(p => p.n);
+  const inPrecons = precons.reduce((t, p) => t + p.n, 0);
+  // a loose copy (binder or boxes) first, then a precon that still has one
+  if (own - inPrecons - built.filter(x => !precons.some(p => p.d.sheet === String(x.pulled || '').split(' \u00b7 ')[0].trim())).reduce((t, x) => t + (x.q || 1), 0) > 0) {
+    const spot = binderSpot(name);
+    return spot ? `Chocobo Binder p.${spot.pg} #${spot.pk}` : 'the boxes';
+  }
+  const p = precons.find(p => p.n - (taken[p.d.sheet] || 0) > 0);
+  return p ? p.d.sheet + ' precon' : 'another deck (it would be shared)';
+}
 function pickPrinting(deck, replacing, c, opts) {
   const swap = !!(opts && opts.swap);     // just changing which printing of a card in the deck
   const prints = ownedPrintings(c.n);
   const isCur = p => swap && String(p.s).toUpperCase() === String(c.s || '').split(',')[0].trim().toUpperCase() && String(p.cn).trim() === String(c.cn || '').split(',')[0].trim();
   const finish = p => {
-    if (isCur(p)) { el('prints').close(); return; }
     const ed = editsFor(deck);
+    // picking again for the same card replaces your earlier pick instead of adding a second card
+    if (replacing) ed.add = ed.add.filter(a => a.for !== replacing.n);
+    if (isCur(p)) {           // back to the printing it already had: nothing to change
+      delete ed.out[c.n];
+      el('ppBack').style.display = 'none'; el('prints').close(); renderDeck(deck); return;
+    }
     if (replacing) ed.out[replacing.n] = replacing.q;
-    const own = ownedInfo(c.n);
-    ed.add.push({ n: c.n, s: p.s, cn: p.cn, c, img: p.img || '', where: own ? own.where : '' });
+    ed.add.push({ n: c.n, s: p.s, cn: p.cn, c, img: p.img || '', where: copySource(c.n, p.s, p.cn, deck.sheet), for: replacing ? replacing.n : null });
     el('ppBack').style.display = 'none';
     el('prints').close();
     renderDeck(deck);
