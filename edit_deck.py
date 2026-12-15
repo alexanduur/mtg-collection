@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""
+Applies a "Deck edit: <sheet name>" GitHub issue (made in the website's My decks tab)
+to that deck's sheet in mtg_collection.xlsx.
+
+Lines it reads (everything else in the issue is ignored):
+    - out: Card Name
+    - in: Card Name [SET NUM]
+Only decks laid out as a flat list (Qty | Card | Set | Collector # | ... | Deck Info) can be edited.
+The Deck Info panel in columns K-L is left exactly where it is.
+
+Usage: python edit_deck.py "SHEET NAME" ISSUE_BODY_FILE   (prints a summary for the issue comment)
+"""
+
+import re
+import sys
+
+import openpyxl
+
+XLSX = "mtg_collection.xlsx"
+LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
+                  r"(?:\s+\[(?P<set>[A-Za-z0-9]{2,6})\s+(?P<num>[^\]]+)\])?\s*$", re.I)
+CARD_COLS = 10          # A-J: Qty, Card, Set, Collector #, Color, Mana, Rarity, Type, Legality, Pulled from
+
+
+def norm(x):
+    return str(x or "").split(" // ")[0].strip().lower()
+
+
+def main():
+    sheet, body_path = sys.argv[1], sys.argv[2]
+    body = open(body_path, encoding="utf-8").read()
+    ops = []
+    for line in body.splitlines():
+        m = LINE.match(line)
+        if m:
+            ops.append({"op": m.group("op").lower(), "qty": int(m.group("qty") or 1), "name": m.group("name").strip(),
+                        "set": (m.group("set") or "").upper(), "num": (m.group("num") or "").strip()})
+    if not ops:
+        print("No changes found in the request, so the deck wasn't changed.")
+        return 1
+
+    wb = openpyxl.load_workbook(XLSX)
+    if sheet not in wb.sheetnames:
+        print(f"There's no deck tab called “{sheet}”, so nothing was changed.")
+        return 1
+    ws = wb[sheet]
+    header = [c.value for c in ws[1]]
+    if header[:2] != ["Qty", "Card"]:
+        print(f"“{sheet}” isn't a simple deck list, so it can't be edited this way. Ask Claude instead.")
+        return 1
+
+    # the deck's card rows (columns A-J), in order
+    rows = []
+    for r in range(2, ws.max_row + 1):
+        vals = [ws.cell(r, c).value for c in range(1, CARD_COLS + 1)]
+        if vals[1]:
+            rows.append(vals)
+
+    # where a card comes from, for "Pulled from"
+    binder_names = set()
+    if "Chocobo Binder" in wb.sheetnames:
+        bs = wb["Chocobo Binder"]
+        bh = [c.value for c in bs[1]]
+        ci = bh.index("Card") if "Card" in bh else 2
+        for r in bs.iter_rows(min_row=2, values_only=True):
+            if r[ci] and not str(r[ci]).startswith("--"):
+                binder_names.add(norm(r[ci]))
+    coll = wb["Collection"]
+    ch = [c.value for c in coll[1]]
+    cix = {h: i for i, h in enumerate(ch)}
+    coll_rows = [r for r in coll.iter_rows(min_row=2, values_only=True) if r[cix["Card"]]]
+    uses_pulled = header[9] == "Pulled from"
+
+    done, problems = [], []
+    for op in ops:
+        if op["op"] == "out":
+            left = op["qty"]
+            for vals in rows:
+                if left and vals[1] and norm(vals[1]) == norm(op["name"]):
+                    q = int(vals[0] or 1)
+                    take = min(q, left)
+                    vals[0] = q - take
+                    left -= take
+            if left == op["qty"]:
+                problems.append(f"{op['name']} wasn't in the deck")
+            else:
+                done.append(f"− {op['name']}")
+            rows = [v for v in rows if (v[0] or 0) > 0]
+        else:
+            match = None
+            for r in coll_rows:
+                if norm(r[cix["Card"]]) != norm(op["name"]):
+                    continue
+                sets = [s.strip().upper() for s in str(r[cix["Set"]] or "").split(",")]
+                nums = [n.strip() for n in str(r[cix["Collector #"]] or "").split(",")]
+                if not op["set"] or (op["set"] in sets and (not op["num"] or op["num"] in nums)):
+                    match = r
+                    break
+            if match is None:
+                problems.append(f"{op['name']}{' [' + op['set'] + ' ' + op['num'] + ']' if op['set'] else ''} isn't in the collection")
+                continue
+            set_ = op["set"] or str(match[cix["Set"]] or "").split(",")[0].strip()
+            num = op["num"] or str(match[cix["Collector #"]] or "").split(",")[0].strip()
+            existing = next((v for v in rows if norm(v[1]) == norm(op["name"]) and str(v[2]) == set_ and str(v[3]) == num), None)
+            if existing:
+                existing[0] = int(existing[0] or 0) + op["qty"]
+            else:
+                pulled = ("Chocobo Binder" if norm(op["name"]) in binder_names else "Boxes") if uses_pulled else None
+                rows.append([op["qty"], match[cix["Card"]], set_, num, match[cix["Color"]], match[cix["Mana"]],
+                             match[cix["Rarity"]], match[cix["Type"]], match[cix["Legality"]], pulled])
+            done.append(f"+ {match[cix['Card']]} ({set_} {num})")
+
+    if not done:
+        print("Nothing changed: " + "; ".join(problems) + ".")
+        return 2
+
+    # write the card rows back in place; the Deck Info panel (K-L) isn't touched
+    last = max(ws.max_row, len(rows) + 1)
+    for i in range(last - 1):
+        r = i + 2
+        vals = rows[i] if i < len(rows) else [None] * CARD_COLS
+        for c in range(CARD_COLS):
+            ws.cell(r, c + 1).value = vals[c]
+    total = sum(int(v[0] or 0) for v in rows)
+    # keep a "Total Cards" line in the Deck Info panel in step
+    for r in range(2, ws.max_row + 1):
+        if str(ws.cell(r, 11).value or "").strip().lower() == "total cards":
+            ws.cell(r, 12).value = total
+    wb.save(XLSX)
+
+    print(f"Updated {sheet}: " + ", ".join(done) + f". The deck now has {total} cards."
+          + (" Not done: " + "; ".join(problems) + "." if problems else ""))
+    with open("/tmp/deck_commit_msg.txt", "w", encoding="utf-8") as fh:
+        outs = [d[2:] for d in done if d.startswith("−")]
+        ins = [d[2:].split(" (")[0] for d in done if d.startswith("+")]
+        if outs and ins:
+            fh.write(f"{sheet}: swap {', '.join(outs)} for {', '.join(ins)}")
+        elif ins:
+            fh.write(f"{sheet}: add {', '.join(ins)}")
+        else:
+            fh.write(f"{sheet}: remove {', '.join(outs)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -25,6 +25,14 @@ The website's "Do I own this?" checker can add cards too: it opens an issue titl
 and the "Want list from issue" workflow (add_wants.py) adds the lines, rebuilds and closes it. Only
 issues opened by the repo owner are acted on. Pull before editing - the list may have changed.
 
+## Deck edits from the website
+In My decks, flat-list deck tabs (Qty | Card | ... | Deck Info) can be edited: Replace / Remove /
+Add a card, choosing which owned printing goes in. Save opens an issue "Deck edit: <sheet>" and the
+"Deck edit from issue" workflow (edit_deck.py) rewrites columns A-J of that sheet (the Deck Info
+panel in K-L stays put), rebuilds and closes it. Only the repo owner's issues are acted on.
+Only precons and decks whose Source starts "Built from owned cards" (Jodah, Najeela) physically
+exist; list-only tabs (e.g. Arahbo) don't hold any cards.
+
 ## What's new
 `changes.py` builds the What's new tab from the commit history of `mtg_collection.xlsx`, so the
 commit message is what the owner reads there: write it for him, e.g. "Add 18 cards from the

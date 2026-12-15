@@ -1437,6 +1437,14 @@ PAGE = r"""<!DOCTYPE html>
   .ck-loc { color: var(--gold); font-size: .76rem; }
   .ck-list { color: var(--text-dim); font-size: .88rem; }
   .ck-pick { padding: .1rem 0; font-size: .8rem; }
+  #ppSearch { display: block; width: calc(100% - 2.5rem); margin: .5rem 1.25rem 0; }
+  .sheet-acts { margin: 0 0 .8rem; }
+  .card.pend-out .frame { opacity: .35; }
+  .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
+  .pend-tag.out { background: var(--red); } .pend-tag.in { background: var(--green); }
+  .pend-panel { border: 1px solid var(--gold); border-radius: 6px; padding: .8rem 1rem; margin: .8rem 0 1.2rem; background: rgba(23,29,36,.85); }
+  .pend-panel h3 { margin: 0 0 .4rem; font-weight: 400; font-size: 1rem; color: var(--gold); }
+  .pend-line { font-size: .9rem; padding: .1rem 0; } .pend-line.out { color: var(--red); } .pend-line.in { color: var(--green); }
   #prints { max-width: 980px; max-height: 88vh; overflow-y: auto; }
   .pp-head { padding: 1rem 1.25rem .2rem; }
   .pp-head h2 { margin: 0; font-weight: 400; font-size: 1.2rem; padding-right: 2rem; }
@@ -1872,7 +1880,7 @@ function cardFigure(c, { qtyBadge = true, onClick, small = false, binderMark = f
 }
 
 const dlg = el('detail');
-function openDetail(c) {
+function openDetail(c, opts) {
   el('sheet').innerHTML = `
     <div>${c.i ? `<img alt="${esc(c.n)}" src="${esc(c.i)}">` : ''}</div>
     <div>
@@ -1887,14 +1895,27 @@ function openDetail(c) {
         ${c.dk && c.dk.length ? `<dt>In decks</dt><dd>${esc(c.dk.join(', '))}${c.sh ? ' \u2014 one copy, shared' : (c.dk.length > 1 ? ' \u2014 a separate copy in each' : '')}</dd>` : ''}
         <dt>Legal in</dt><dd>${[c.std && 'Standard', c.mod && 'Modern'].filter(Boolean).join(', ') || 'neither Standard nor Modern'}</dd>
       </dl>
+      <div id="sheetActs"></div>
       ${whereIs(c)}
       ${c.o ? `<div class="rules">${esc(c.o)}</div>` : ''}
     </div>`;
+  if (opts && opts.actions) {
+    const box = el('sheetActs'); box.className = 'deck-actions sheet-acts';
+    opts.actions.forEach(([label, fn, cls]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn ' + (cls || ''); b.textContent = label;
+      b.onclick = () => { dlg.close(); fn(); };
+      box.append(b);
+    });
+  }
   dlg.showModal();
 }
 el('closeDetail').onclick = () => dlg.close();
 
 /* ---- where a card physically is: binder pocket, box section, decks ---- */
+function deckKind(d) {
+  const src = String((d.info || {}).Source || '').toLowerCase();
+  return src.startsWith('purchased precon') ? 'precon' : (src.startsWith('built from owned') ? 'built deck' : '');
+}
 const SECTION_NAME = { Other: 'Other sets', Casual: 'Casual', Lands: 'Lands', Colorless: 'Colorless' };
 function whereIs(c) {
   const front = x => String(x || '').split(' // ')[0].trim().toLowerCase();
@@ -1909,13 +1930,14 @@ function whereIs(c) {
   }));
   const inBinder = pockets.reduce((s, p) => s + p.q, 0);
   pockets.forEach(p => lines.push(`<div><b>Chocobo Binder</b> page ${p.pg}, pocket ${p.pk}${p.q > 1 ? ` (${p.q} copies)` : ''}</div>`));
-  // decks: precons hold their own copies, built decks pull from the collection, list-only tabs aren't built
+  // decks that physically exist: precons (their own copies) and built decks (Jodah, Najeela);
+  // list-only tabs aren't put together, so they don't hold any cards
   const decks = [];
   DECKS.forEach(d => {
+    const kind = deckKind(d);
+    if (!kind) return;
     const n = [...(d.main || []), ...(d.side || [])].filter(x => front(x.n) === name).reduce((s, x) => s + (x.q || 1), 0);
     if (!n) return;
-    const src = String((d.info || {}).Source || '').toLowerCase();
-    const kind = src.startsWith('purchased precon') ? 'precon' : (src.startsWith('built from owned') ? 'built deck' : 'list only, not built');
     decks.push(`${esc(d.sheet)} <span class="pr-sub">(${kind}${n > 1 ? ', ' + n + ' copies' : ''})</span>`);
   });
   if (decks.length) lines.push(`<div><b>Decks</b> ${decks.join(' &middot; ')}</div>`);
@@ -2138,7 +2160,19 @@ function buildDeckPicker() {
   else el('deckBody').innerHTML = '<div class="empty"><b>No deck tabs found.</b></div>';
 }
 
+/* ---- editing a deck: changes are collected here, then saved through a GitHub issue ---- */
+const DECK_EDITS = {};                    // sheet -> { out: {name: qty}, add: [{n, s, cn, c}] }
+const editsFor = d => DECK_EDITS[d.sheet] || (DECK_EDITS[d.sheet] = { out: {}, add: [] });
+const deckEditable = d => d && d.info && Object.keys(d.info).length > 0;   // flat-list deck tabs
+function deckCommanderCI(d) {
+  const names = String((d.info || {})['Commander(s)'] || '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
+  if (!names.length) return null;
+  const ci = new Set();
+  names.forEach(n => { const c = CARDS.find(x => x.n.toLowerCase() === n || frontLc(x.n) === n); if (c) [...String(c.ci || '')].forEach(x => ci.add(x)); });
+  return [...ci].join('');
+}
 function renderDeck(deck) {
+  CURRENT_DECK = deck;
   el('deckName').textContent = deck.name;
   el('deckBlurb').textContent = deck.blurb || '';
   const infoKeys = Object.keys(deck.info || {});
@@ -2156,21 +2190,61 @@ function renderDeck(deck) {
     if (!bySection.has(key)) bySection.set(key, []);
     bySection.get(key).push(c);
   });
+  // lands always last
+  const order = [...bySection.keys()].sort((a, b) => (/^lands?$/i.test(a) ? 1 : 0) - (/^lands?$/i.test(b) ? 1 : 0));
 
+  const editable = deckEditable(deck), ed = editsFor(deck);
+  const outN = Object.values(ed.out).reduce((s, q) => s + q, 0), inN = ed.add.length;
   const total = deck.main.reduce((s, c) => s + c.q, 0);
   const h = document.createElement('p');
   h.className = 'deck-info';
-  h.innerHTML = `<b>${total}</b> main deck cards`;
+  h.innerHTML = `<b>${total - outN + inN}</b> main deck cards${outN || inN ? ` <span class="pr-sub">(after your ${outN + inN} pending change${outN + inN === 1 ? '' : 's'})</span>` : ''}`
+    + (editable ? ' &middot; tap a card to replace or remove it' : ' &middot; <span class="pr-sub">this tab can\u2019t be edited here \u2014 ask Claude</span>');
   body.appendChild(h);
 
-  bySection.forEach((cards, section) => {
+  if (editable) {
+    const bar = document.createElement('div'); bar.className = 'deck-actions';
+    const addB = document.createElement('button'); addB.type = 'button'; addB.className = 'btn'; addB.textContent = '+ Add a card';
+    addB.onclick = () => openCardPicker(deck, null);
+    bar.append(addB);
+    body.append(bar);
+  }
+  if (outN || inN) body.append(pendingPanel(deck));
+
+  const fig = c => {
+    const out = ed.out[c.n] || 0;
+    const actions = editable ? [
+      ['Replace this card', () => openCardPicker(deck, c), 'primary'],
+      [out ? 'Keep it (undo remove)' : 'Remove from deck', () => { if (out) delete ed.out[c.n]; else ed.out[c.n] = c.q; renderDeck(deck); }, out ? '' : 'danger'],
+    ] : null;
+    const f = cardFigure(c, { onClick: () => openDetail(c, { actions }), binderSpotMark: true });
+    if (out) { f.classList.add('pend-out'); const b = document.createElement('span'); b.className = 'pend-tag out'; b.textContent = 'OUT'; f.querySelector('.fwrap').append(b); }
+    return f;
+  };
+
+  if (inN) {
+    const title = document.createElement('h3'); title.className = 'section-title';
+    title.textContent = `Adding (${inN})`;
+    body.appendChild(title);
+    const g = document.createElement('div'); g.className = 'grid small';
+    ed.add.forEach((a, i) => {
+      const f = cardFigure(Object.assign({}, a.c, { s: a.s, cn: a.cn, i: a.img || a.c.i, th: a.img || a.c.th, q: 1 }), {
+        onClick: () => openDetail(a.c, { actions: [['Don\u2019t add it', () => { ed.add.splice(i, 1); renderDeck(deck); }, 'danger']] }) });
+      const b = document.createElement('span'); b.className = 'pend-tag in'; b.textContent = 'IN'; f.querySelector('.fwrap').append(b);
+      g.append(f);
+    });
+    body.appendChild(g);
+  }
+
+  order.forEach(section => {
+    const cards = bySection.get(section);
     const title = document.createElement('h3');
     title.className = 'section-title';
     title.textContent = `${section} (${cards.reduce((s,c)=>s+c.q,0)})`;
     body.appendChild(title);
     const g = document.createElement('div');
     g.className = 'grid small';
-    cards.forEach(c => g.appendChild(cardFigure(c, { onClick: () => openDetail(c), binderSpotMark: true })));
+    cards.forEach(c => g.appendChild(fig(c)));
     body.appendChild(g);
   });
 
@@ -2184,6 +2258,109 @@ function renderDeck(deck) {
     deck.side.forEach(c => g.appendChild(cardFigure(c, { onClick: () => openDetail(c), binderSpotMark: true })));
     body.appendChild(g);
   }
+}
+let CURRENT_DECK = null;
+
+function pendingPanel(deck) {
+  const ed = editsFor(deck);
+  const box = document.createElement('div'); box.className = 'pend-panel';
+  const outs = Object.entries(ed.out), ins = ed.add;
+  box.innerHTML = `<h3>Pending changes</h3>
+    ${outs.map(([n, q]) => `<div class="pend-line out">\u2212 ${q > 1 ? q + '\u00d7 ' : ''}${esc(n)}</div>`).join('')}
+    ${ins.map(a => `<div class="pend-line in">+ ${esc(a.n)} <span class="pr-sub">${esc(a.s)} #${esc(a.cn)}${a.where ? ' \u00b7 from ' + esc(a.where) : ''}</span></div>`).join('')}`;
+  const acts = document.createElement('div'); acts.className = 'deck-actions';
+  const save = document.createElement('button'); save.type = 'button'; save.className = 'btn primary'; save.textContent = 'Save changes';
+  const undo = document.createElement('button'); undo.type = 'button'; undo.className = 'btn'; undo.textContent = 'Undo all';
+  save.onclick = () => saveDeckEdits(deck);
+  undo.onclick = () => { if (confirm('Throw away these changes?')) { DECK_EDITS[deck.sheet] = { out: {}, add: [] }; renderDeck(deck); } };
+  acts.append(save, undo);
+  box.append(acts);
+  const note = document.createElement('p'); note.className = 'pr-sub';
+  note.textContent = 'Save opens GitHub with the changes filled in. Tap Create (signed in as you) and the deck tab is updated within a couple of minutes.';
+  box.append(note);
+  return box;
+}
+
+function saveDeckEdits(deck) {
+  const ed = editsFor(deck);
+  const lines = [];
+  Object.entries(ed.out).forEach(([n, q]) => lines.push(`- out: ${q > 1 ? q + ' ' : ''}${n}`));
+  ed.add.forEach(a => lines.push(`- in: ${a.n} [${a.s} ${a.cn}]`));
+  if (!lines.length) return;
+  const phys = deckKind(deck);
+  const moves = [];
+  if (phys) {
+    Object.keys(ed.out).forEach(n => moves.push(`* Take ${n} out of the deck and put it back where it belongs.`));
+    ed.add.forEach(a => moves.push(`* Get ${a.n} (${a.s} #${a.cn})${a.where ? ' from ' + a.where : ''} and put it in the deck.`));
+  }
+  const body = `Changes to ${deck.sheet}:\n\n${lines.join('\n')}\n`
+    + (moves.length ? `\nPhysical moves (for you, not read by the update):\n${moves.join('\n')}\n` : '');
+  const url = `https://github.com/${REPO}/issues/new?title=${encodeURIComponent('Deck edit: ' + deck.sheet)}&body=${encodeURIComponent(body)}`;
+  window.open(url, '_blank');
+}
+
+/* card picker for Replace / Add: cards you own that the deck can use, then which of your printings */
+function openCardPicker(deck, replacing) {
+  const dlgP = el('prints'), grid = el('ppGrid');
+  el('ppTitle').textContent = replacing ? `Replace ${replacing.n}` : `Add a card to ${deck.sheet}`;
+  const ci = deckCommanderCI(deck);
+  const inDeck = new Set(deck.main.map(c => frontLc(c.n)));
+  el('ppNote').innerHTML = `Cards you own${ci !== null ? ` in the commander\u2019s colours (${esc(ci || 'colorless')})` : ''}. Search, then tap one.`;
+  const done = el('ppDone'); done.style.display = 'none';
+  let q = el('ppSearch');
+  if (!q) { q = document.createElement('input'); q.type = 'search'; q.id = 'ppSearch'; q.placeholder = 'Search your cards, e.g. o:equip t:cat'; q.autocomplete = 'off'; el('ppNote').after(q); }
+  q.style.display = ''; q.value = '';
+  const pool = BCARDS.filter(c => !inDeck.has(frontLc(c.n)) && (ci === null ? true : (c.cmd && [...String(c.ci || '')].every(x => ci.includes(x)))));
+  const draw = () => {
+    const terms = parseQuery(q.value);
+    const list = (terms.length ? pool.filter(c => matches(c, terms)) : pool).slice(0, 90);
+    grid.innerHTML = '';
+    if (!list.length) { grid.innerHTML = '<div class="empty-deck">No matching cards.</div>'; return; }
+    list.forEach(c => {
+      const f = cardFigure(c, { qtyBadge: false, small: true, onClick: () => pickPrinting(deck, replacing, c) });
+      const cap = document.createElement('div'); cap.className = 'reason'; cap.textContent = c.n; f.append(cap);
+      grid.append(f);
+    });
+  };
+  let t; q.oninput = () => { clearTimeout(t); t = setTimeout(draw, 140); };
+  draw();
+  if (!dlgP.open) dlgP.showModal();
+  setTimeout(() => q.focus(), 50);
+}
+function ownedPrintings(name) {
+  const out = [], seen = new Set();
+  CARDS.filter(x => x.n === name).forEach(x => {
+    String(x.cn || '').split(',').map(n => n.trim()).filter(Boolean).forEach((n, k) => {
+      const set = String(x.s || '').toUpperCase(), key = set + ' ' + n;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ s: set, cn: n, c: x, img: k === 0 ? (x.th || x.i) : '' });
+    });
+  });
+  return out;
+}
+function pickPrinting(deck, replacing, c) {
+  const prints = ownedPrintings(c.n);
+  const finish = p => {
+    const ed = editsFor(deck);
+    if (replacing) ed.out[replacing.n] = replacing.q;
+    const own = ownedInfo(c.n);
+    ed.add.push({ n: c.n, s: p.s, cn: p.cn, c, img: p.img || '', where: own ? own.where : '' });
+    el('prints').close();
+    renderDeck(deck);
+  };
+  if (prints.length <= 1) { finish(prints[0] || { s: c.s, cn: c.cn }); return; }
+  const grid = el('ppGrid');
+  el('ppTitle').textContent = `Which ${c.n}?`;
+  el('ppNote').textContent = `You own ${prints.length} printings. Tap the one going in the deck.`;
+  if (el('ppSearch')) el('ppSearch').style.display = 'none';
+  grid.innerHTML = '';
+  prints.forEach(p => {
+    const src = p.img || `https://api.scryfall.com/cards/${encodeURIComponent(p.s.toLowerCase())}/${encodeURIComponent(p.cn)}?format=image&version=small`;
+    const f = cardFigure(Object.assign({}, c, { i: src, th: src, s: p.s, cn: p.cn }), { qtyBadge: false, small: true, onClick: () => finish(p) });
+    const cap = document.createElement('div'); cap.className = 'reason'; cap.textContent = `${p.s} #${p.cn}`; f.append(cap);
+    grid.append(f);
+  });
 }
 
 /* ============================== deck builder ============================== */
@@ -3110,7 +3287,7 @@ function ownedInfo(name) {
     if (i >= 0 && frontLc(BINDER.cards[i].n) === f) parts.push(`binder p${pg.pg} #${k + 1}`);
   }));
   DECKS.forEach(d => {
-    if ([...(d.main || []), ...(d.side || [])].some(x => frontLc(x.n) === f)) parts.push(d.sheet);
+    if (deckKind(d) && [...(d.main || []), ...(d.side || [])].some(x => frontLc(x.n) === f)) parts.push(d.sheet);
   });
   const secs = [...new Set(rows.flatMap(x => x.ph || []))].map(x => SECTION_NAME[x] || x);
   if (secs.length) parts.push('box: ' + secs.join(', '));
@@ -3121,7 +3298,8 @@ async function openPrintings(name, current, onDone) {
   const dlgP = el('prints'), grid = el('ppGrid');
   const keyOf = x => `${x.set}|${x.num}|${x.foil ? 1 : 0}`;
   const chosen = new Map((current || []).map(x => [keyOf(x), x]));
-  const doneBtn = el('ppDone');
+  const doneBtn = el('ppDone'); doneBtn.style.display = '';
+  if (el('ppSearch')) el('ppSearch').style.display = 'none';
   const label = () => { doneBtn.textContent = chosen.size ? `Done \u2014 ${chosen.size} chosen` : 'Done (track the cheapest)'; };
   label();
   doneBtn.onclick = () => { onDone([...chosen.values()]); dlgP.close(); };
