@@ -74,6 +74,46 @@ def main():
     coll_rows = [r for r in coll.iter_rows(min_row=2, values_only=True) if r[cix["Card"]]]
     uses_pulled = header[9] == "Pulled from"
 
+    # every printing held by a precon tab or a built deck, to say where a newly added copy comes from
+    def deck_rows(name):
+        out = []
+        for sh in wb.sheetnames:
+            if sh == sheet:
+                continue
+            w = wb[sh]
+            h = [c.value for c in w[1]]
+            if h[:2] != ["Qty", "Card"]:
+                continue
+            src = ""
+            for r in w.iter_rows(min_row=2, values_only=True):
+                if len(r) > 11 and str(r[10] or "").strip().lower() == "source":
+                    src = str(r[11] or "").lower()
+            kind = "precon" if src.startswith("purchased precon") else ("built" if src.startswith("built from owned") else "")
+            if not kind:
+                continue
+            for r in w.iter_rows(min_row=2, values_only=True):
+                if r[1] and norm(r[1]) == norm(name):
+                    out.append((kind, sh, str(r[2] or "").upper(), str(r[3] or ""), int(r[0] or 1),
+                                str(r[9] or "") if len(r) > 9 else ""))
+        return out
+
+    def origin(name, set_, num, row_qty):
+        held = deck_rows(name)
+        mine = [h for h in held if h[2] == set_ and h[3] == num]
+        precons = [h for h in mine if h[0] == "precon"]
+        builts = [h for h in mine if h[0] == "built"]
+        taken = {}
+        for b in builts:
+            o = b[5].split(" \u00b7 ")[0].strip()
+            taken[o] = taken.get(o, 0) + b[4]
+        loose = row_qty - sum(h[4] for h in precons) - sum(b[4] for b in builts if b[5].split(" \u00b7 ")[0].strip() not in {p[1] for p in precons})
+        if loose > 0 or not precons:
+            return "Chocobo Binder" if norm(name) in binder_names else "Boxes"
+        for p_ in precons:
+            if p_[4] - taken.get(p_[1], 0) > 0:
+                return p_[1]
+        return precons[0][1]
+
     done, problems = [], []
     companion = None
     built = None
@@ -123,7 +163,7 @@ def main():
             if existing:
                 existing[0] = int(existing[0] or 0) + op["qty"]
             else:
-                pulled = ("Chocobo Binder" if norm(op["name"]) in binder_names else "Boxes") if uses_pulled else None
+                pulled = origin(op["name"], set_.upper(), num, int(match[cix["Qty"]] or 1)) if uses_pulled else None
                 rows.append([op["qty"], match[cix["Card"]], set_, num, match[cix["Color"]], match[cix["Mana"]],
                              match[cix["Rarity"]], match[cix["Type"]], match[cix["Legality"]], pulled])
             done.append(f"+ {match[cix['Card']]} ({set_} {num})")

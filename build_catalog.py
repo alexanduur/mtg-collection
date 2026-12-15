@@ -1979,22 +1979,62 @@ function whereIs(c) {
   // binder pockets
   const pockets = [];
   if (BINDER && BINDER.pages) BINDER.pages.forEach(pg => pg.s.forEach((i, k) => {
-    if (i >= 0 && front(BINDER.cards[i].n) === name) pockets.push({ pg: pg.pg, pk: k + 1, q: BINDER.cards[i].q, s: BINDER.cards[i].s });
+    if (i >= 0 && front(BINDER.cards[i].n) === name) pockets.push({ pg: pg.pg, pk: k + 1, q: BINDER.cards[i].q, s: BINDER.cards[i].s, dk: BINDER.cards[i].dk || [] });
   }));
-  const inBinder = pockets.reduce((s, p) => s + p.q, 0);
-  pockets.forEach(p => lines.push(`<div><b>Chocobo Binder</b> page ${p.pg}, pocket ${p.pk}${p.q > 1 ? ` (${p.q} copies)` : ''}</div>`));
-  // decks that physically exist: precons (their own copies) and built decks (Jodah, Najeela);
-  // list-only tabs aren't put together, so they don't hold any cards
+  // a pocket whose card was taken out for a built deck
+  pockets.forEach(p => { p.out = Math.min(p.q, p.dk.length); });
+  const inBinder = pockets.reduce((s, p) => s + p.q - p.out, 0);
+  pockets.forEach(p => lines.push(`<div><b>Chocobo Binder</b> page ${p.pg}, pocket ${p.pk}`
+    + (p.out >= p.q ? ` <span class="pr-sub">(its card is out, in ${esc(p.dk.join(' & '))})</span>`
+       : `${p.q - p.out > 1 ? ` (${p.q - p.out} copies)` : ''}${p.out ? ` <span class="pr-sub">(${p.out} out, in ${esc(p.dk.join(' & '))})</span>` : ''}`) + `</div>`));
+  // decks that physically exist: built decks (Jodah, Najeela, Arahbo...) and precons. A built deck's
+  // 'Pulled from' says where its copy came from; a precon only shows if it still holds a copy.
   const decks = [];
   let inDecks = 0;
+  const base = x => String(x.pulled || '').split(' · ')[0].trim();
+  const prKey = x => String(x.s || '').split(',')[0].trim().toUpperCase() + ' ' + String(x.cn || '').split(',')[0].trim();
+  const built = [], precon = [];
   DECKS.forEach(d => {
     const kind = deckKind(d);
     if (!kind) return;
-    const n = [...(d.main || []), ...(d.side || [])].filter(x => front(x.n) === name).reduce((s, x) => s + (x.q || 1), 0);
+    const es = [...(d.main || []), ...(d.side || [])].filter(x => front(x.n) === name);
+    const n = es.reduce((s, x) => s + (x.q || 1), 0);
     if (!n) return;
-    inDecks += n;
-    decks.push(`${esc(d.sheet)} <span class="pr-sub">(${kind}${n > 1 ? ', ' + n + ' copies' : ''})</span>`);
+    (kind === 'precon' ? precon : built).push({ d, es, n });
   });
+  const preconNames = new Set(precon.map(p => p.d.sheet));
+  // copies held by built decks: a copy shared by several decks counts once (one per printing)
+  const perPrint = {};
+  built.forEach(b => b.es.forEach(x => { const k = prKey(x); perPrint[k] = Math.max(perPrint[k] || 0, x.q || 1); }));
+  const builtCopies = Object.values(perPrint).reduce((s, q) => s + q, 0);
+  // what each precon still holds: its copies minus the ones a built deck says it took from it
+  const taken = {};
+  const takenFrom = {};      // printing -> precon a built deck took it from
+  built.forEach(b => b.es.forEach(x => { const o = base(x); if (preconNames.has(o)) { takenFrom[prKey(x)] = o; } }));
+  Object.entries(takenFrom).forEach(([k, o]) => { taken[o] = (taken[o] || 0) + (perPrint[k] || 1); });
+  precon.forEach(p => { p.left = Math.max(0, p.n - (taken[p.d.sheet] || 0)); });
+  // older built decks may not say where a copy came from: if the copies don't add up, it came out of a
+  // precon that has that printing
+  let over = precon.reduce((s, p) => s + p.left, 0) + builtCopies - total;
+  if (over > 0) {
+    const wanted = new Set(Object.keys(perPrint).filter(k => !takenFrom[k]));
+    [...precon].sort((a, b) => (b.es.some(x => wanted.has(prKey(x))) ? 1 : 0) - (a.es.some(x => wanted.has(prKey(x))) ? 1 : 0))
+      .forEach(p => { const t = Math.min(over, p.left); p.left -= t; over -= t; });
+  }
+  built.forEach(b => {
+    const origins = [...new Set(b.es.map(base).filter(o => o && !/^SHARED/i.test(o)))];
+    const from = origins.length ? ' · from ' + origins.map(o => preconNames.has(o) ? o + ' precon' : o).join(', ') : '';
+    const shared = b.es.some(x => /SHARED/i.test(String(x.pulled || '')));
+    inDecks += b.n;
+    decks.push(`${esc(b.d.sheet)} <span class="pr-sub">(built deck${b.n > 1 ? ', ' + b.n + ' copies' : ''}${shared ? ', shared' : ''}${esc(from)})</span>`);
+  });
+  precon.forEach(p => {
+    if (!p.left) return;
+    inDecks += p.left;
+    decks.push(`${esc(p.d.sheet)} <span class="pr-sub">(precon${p.left > 1 ? ', ' + p.left + ' copies' : ''})</span>`);
+  });
+  // a shared copy is in several decks but is one card
+  inDecks = Math.min(inDecks, builtCopies + precon.reduce((s, p) => s + p.left, 0));
   if (decks.length) lines.push(`<div><b>Decks</b> ${decks.join(' &middot; ')}</div>`);
   // box sections for the rest
   const secs = [...new Set(owned.flatMap(x => x.ph || []))].map(x => SECTION_NAME[x] || x);
