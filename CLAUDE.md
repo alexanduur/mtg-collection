@@ -30,6 +30,11 @@ In My decks, flat-list deck tabs (Qty | Card | ... | Deck Info) can be edited: R
 Add a card, choosing which owned printing goes in. Save opens an issue "Deck edit: <sheet>" and the
 "Deck edit from issue" workflow (edit_deck.py) rewrites columns A-J of that sheet (the Deck Info
 panel in K-L stays put), rebuilds and closes it. Only the repo owner's issues are acted on.
+A deck edit can also set the companion ("- companion: Name [SET NUM]"): edit_deck.py writes the
+Deck Info "Companion" line and takes the card out of the 100. The deck page shows the companion
+beside the commander and has a "Rules you could use" panel (companions whose rule the deck meets or
+nearly meets, Partner / Background / Friends forever / Doctor's companion options from the collection).
+When reviewing a deck, also flag any rules the owner could be taking advantage of - he has asked for this.
 Only precons and decks whose Source starts "Built from owned cards" (Jodah, Najeela) physically
 exist; list-only tabs (e.g. Arahbo) don't hold any cards.
 

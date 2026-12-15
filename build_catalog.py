@@ -1237,6 +1237,9 @@ PAGE = r"""<!DOCTYPE html>
   .deck-cmdr figure.companion .lbl { color: #b9d8a6; }
   .deck-cmdr figure.companion .frame { box-shadow: 0 0 0 2px #8fbf73, 0 6px 22px rgba(0,0,0,.55); }
   .deck-need { color: var(--gold); font-weight: 700; }
+  .rules-panel { border: 1px solid #8fbf73; border-radius: 6px; padding: .7rem 1rem; margin: .8rem 0 1.2rem; background: rgba(23,29,36,.85); }
+  .rules-panel h3 { margin: 0 0 .4rem; font-weight: 400; font-size: 1rem; color: #b9d8a6; }
+  .rule-line { font-size: .9rem; padding: .2rem 0; } .rule-line.warn { color: var(--red); } .rule-line.near { color: var(--text-dim); }
   @media (max-width: 860px) {
     .deck-top { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
     .deck-cmdr { order: -1; justify-content: center; }
@@ -2209,11 +2212,115 @@ const DECK_EDITS = {};                    // sheet -> { out: {name: qty}, add: [
 const editsFor = d => DECK_EDITS[d.sheet] || (DECK_EDITS[d.sheet] = { out: {}, add: [] });
 const deckEditable = d => d && d.info && Object.keys(d.info).length > 0;   // flat-list deck tabs
 function deckCommanderCI(d) {
-  const names = String((d.info || {})['Commander(s)'] || '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const names = String((d.info || {})['Commander(s)'] || '').replace(/\s*\([^)]*\)/g, '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
   if (!names.length) return null;
   const ci = new Set();
   names.forEach(n => { const c = CARDS.find(x => x.n.toLowerCase() === n || frontLc(x.n) === n); if (c) [...String(c.ci || '')].forEach(x => ci.add(x)); });
   return [...ci].join('');
+}
+/* ---- deck-building rules you might be able to use (companions, partners, Backgrounds) ---- */
+const PERM_RE = /\b(Artifact|Creature|Enchantment|Land|Planeswalker|Battle)\b/;
+const frontCost = c => String(c.m || '').split(' // ')[0];
+const ACTIVATED_RE = /(^|\n|\()[^\n"]*?\{[^}]+\}[^\n"]*?:|(^|\n)(Equip|Crew|Cycling|Ninjutsu|Level up|Reconfigure|Outlast|Monstrosity|Adapt|Unearth|Embalm|Eternalize|Station|Boast|Channel|Transmute|Scavenge|Fortify|Basic landcycling|Forestcycling|Plainscycling)\b/;
+const isPerm = c => PERM_RE.test(frontType(c));
+const isLandC = c => /\bLand\b/.test(frontType(c));
+const CARD_TYPES = ['Artifact', 'Creature', 'Enchantment', 'Instant', 'Sorcery', 'Planeswalker', 'Battle', 'Kindred'];
+// Ikoria companions (Lutri is banned in Commander). bad(card) = this card breaks the rule
+const COMPANIONS = [
+  { n: 'Gyruda, Doom of Depths', ci: 'BU', rule: 'only cards with even mana values', bad: c => manaValue(c) % 2 !== 0 },
+  { n: 'Jegantha, the Wellspring', ci: 'R', rule: 'no card has more than one of the same mana symbol in its cost',
+    bad: c => { const sy = frontCost(c).match(/\{[^}]+\}/g) || []; return new Set(sy).size !== sy.length; } },
+  { n: 'Kaheera, the Orphanguard', ci: 'GW', rule: 'every creature card is a Cat, Elemental, Nightmare, Dinosaur or Beast',
+    bad: c => /\bCreature\b/.test(frontType(c)) && !/\b(Cat|Elemental|Nightmare|Dinosaur|Beast)\b/.test(frontType(c)) && !/\bChangeling\b/.test(c.o || '') },
+  { n: 'Keruga, the Macrosage', ci: 'GU', rule: 'only lands and cards with mana value 3 or more', bad: c => !isLandC(c) && manaValue(c) < 3 },
+  { n: 'Lurrus of the Dream-Den', ci: 'BW', rule: 'every permanent card has mana value 2 or less', bad: c => isPerm(c) && manaValue(c) > 2 },
+  { n: 'Obosh, the Preypiercer', ci: 'BR', rule: 'only lands and cards with odd mana values', bad: c => !isLandC(c) && manaValue(c) % 2 !== 1 },
+  { n: 'Umori, the Collector', ci: 'BG', rule: 'every nonland card shares a card type', bad: null },
+  { n: 'Yorion, Sky Nomad', ci: 'UW', rule: 'the deck has at least 20 more cards than the minimum (120 in Commander)', bad: null },
+  { n: 'Zirda, the Dawnwaker', ci: 'RW', rule: 'every permanent card has an activated ability', bad: c => isPerm(c) && !ACTIVATED_RE.test(c.o || '') },
+];
+const ownedCard = name => CARDS.find(x => x.n.toLowerCase() === name.toLowerCase() || frontLc(x.n) === name.toLowerCase());
+// what breaks a companion's rule in this starting deck: list of card names, or null if it can't be judged
+function companionBreakers(comp, cards) {
+  if (comp.n.startsWith('Yorion')) {
+    const n = cards.reduce((s, c) => s + c.q, 0);
+    return n >= 120 ? [] : Array(Math.min(120 - n, 99)).fill('(more cards)');
+  }
+  if (comp.n.startsWith('Umori')) {
+    const nonland = cards.filter(c => !isLandC(c));
+    let best = null, bestMiss = null;
+    CARD_TYPES.forEach(t => { const miss = nonland.filter(c => !frontType(c).includes(t)); if (!bestMiss || miss.length < bestMiss.length) { best = t; bestMiss = miss; } });
+    return bestMiss ? bestMiss.map(c => c.n) : [];
+  }
+  return cards.filter(c => c.t && comp.bad(c)).map(c => c.n);
+}
+function rulesHints(deck, cards, cmdNames, compName) {
+  const items = [];
+  if (!cmdNames.length) return null;
+  const ci = deckCommanderCI(deck) || '';
+  const inCI = x => [...String(x || '')].every(k => ci.includes(k));
+  const front = x => frontLc(x);
+  // companions
+  COMPANIONS.forEach(comp => {
+    if (!inCI(comp.ci) || cmdNames.includes(front(comp.n))) return;
+    const own = ownedCard(comp.n);
+    const isCurrent = compName && front(comp.n) === compName;
+    const pool = cards.filter(c => front(c.n) !== front(comp.n));
+    const br = companionBreakers(comp, pool);
+    const uniq = [...new Set(br)];
+    if (isCurrent) {
+      if (uniq.length) items.push({ cls: 'warn', html: `<b>${esc(comp.n)}</b> is your companion, but ${uniq.length === 1 ? 'this card breaks' : 'these cards break'} its rule (${esc(comp.rule)}): ${uniq.map(esc).join(', ')}. Take ${uniq.length === 1 ? 'it' : 'them'} out or the companion isn't allowed.` });
+      return;
+    }
+    if (!uniq.length) {
+      items.push({ cls: 'good', comp: own ? comp.n : null, html: `<b>${esc(comp.n)}</b> could be your companion: your deck already meets its rule (${esc(comp.rule)}).`
+        + (compName ? ' You can only have one companion, though.' : '')
+        + (own ? ` You own it${cards.some(c => front(c.n) === front(comp.n)) ? ', and it’s in the 100 right now — as companion it comes out of the 100 and you pick another card' : ''}.` : ' You don’t own it yet.') });
+    } else if (own && uniq.length <= 6 && !comp.n.startsWith('Yorion')) {
+      items.push({ cls: 'near', comp: null, html: `<b>${esc(comp.n)}</b> (you own it) could be your companion if you take out ${uniq.length === 1 ? 'one card' : uniq.length + ' cards'} that break its rule (${esc(comp.rule)}): ${uniq.map(esc).join(', ')}.` });
+    }
+  });
+  // second commander: Partner, Partner with, Partner—X, Friends forever, Choose a Background, Doctor's companion
+  if (cmdNames.length === 1) {
+    const cmd = ownedCard(cmdNames[0]) || cards.find(c => front(c.n) === cmdNames[0]);
+    const o = String(cmd && cmd.o || '');
+    const legal = x => x && x.cmd !== false && front(x.n) !== cmdNames[0];
+    const list = (arr, why) => {
+      const names = [...new Set(arr.filter(legal).map(x => x.n))];
+      if (names.length) items.push({ cls: 'good', html: `<b>${esc(cmd.n)}</b> ${why}. From your collection: ${names.slice(0, 12).map(esc).join(', ')}${names.length > 12 ? ` and ${names.length - 12} more` : ''}. A second commander adds its colours to the deck.` });
+    };
+    let m;
+    if (cmd && (m = o.match(/Partner with ([^\n(]+)/))) {
+      const mate = ownedCard(m[1].trim());
+      items.push({ cls: mate ? 'good' : 'near', html: `<b>${esc(cmd.n)}</b> has Partner with ${esc(m[1].trim())}, so they can be co-commanders.${mate ? ' You own it.' : ' You don’t own it yet.'}` });
+    } else if (cmd && (m = o.match(/(^|\n)Partner—([^\n(]+)/))) {
+      const grp = m[2].trim();
+      list(CARDS.filter(x => new RegExp('(^|\\n)Partner\\u2014' + grp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(x.o || '')), `has Partner—${esc(grp)}, so it can share command with another ${esc(grp)} partner`);
+    } else if (cmd && /(^|\n)Partner(\s*\(|\s*$)/m.test(o)) {
+      list(CARDS.filter(x => /(^|\n)Partner(\s*\(|\s*$)/m.test(x.o || '') && /Legendary/.test(frontType(x))), 'has Partner, so you can add a second commander that also has Partner');
+    } else if (cmd && /Friends forever/.test(o)) {
+      list(CARDS.filter(x => /Friends forever/.test(x.o || '')), 'has Friends forever, so you can add a second commander that also has it');
+    } else if (cmd && /Choose a Background/.test(o)) {
+      list(CARDS.filter(x => /\bBackground\b/.test(frontType(x))), 'can choose a Background as a second commander');
+    } else if (cmd && /Doctor’s companion|Doctor's companion/.test(o)) {
+      list(CARDS.filter(x => /Time Lord Doctor/.test(frontType(x))), 'is a Doctor’s companion, so a Time Lord Doctor can be your second commander');
+    } else if (cmd && /Time Lord Doctor/.test(frontType(cmd))) {
+      list(CARDS.filter(x => /Doctor.s companion/.test(x.o || '')), 'is a Time Lord Doctor, so a creature with Doctor’s companion can be your second commander');
+    }
+  }
+  if (!items.length) return null;
+  const box = document.createElement('div'); box.className = 'rules-panel';
+  box.innerHTML = '<h3>Rules you could use</h3>';
+  items.forEach(it => {
+    const row = document.createElement('div'); row.className = 'rule-line ' + it.cls; row.innerHTML = it.html;
+    if (it.comp && deckEditable(deck)) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'link-btn'; b.textContent = 'Make it the companion';
+      b.onclick = () => { const own = ownedCard(it.comp); editsFor(deck).comp = { n: own.n, s: String(own.s || '').split(',')[0].trim(), cn: String(own.cn || '').split(',')[0].trim() }; renderDeck(deck); };
+      row.append(' ', b);
+    }
+    box.append(row);
+  });
+  return box;
 }
 function renderDeck(deck) {
   CURRENT_DECK = deck;
@@ -2229,7 +2336,7 @@ function renderDeck(deck) {
   body.innerHTML = '';
 
   // commander(s) up top, next to the deck's description, instead of in the card sections
-  const cmdNames = String((deck.info || {})['Commander(s)'] || '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const cmdNames = String((deck.info || {})['Commander(s)'] || '').replace(/\s*\([^)]*\)/g, '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
   const isCmdr = c => cmdNames.includes(String(c.n).toLowerCase()) || cmdNames.includes(frontLc(c.n));
   const cbox = el('deckCmdr'); cbox.innerHTML = '';
   deck.main.filter(isCmdr).forEach(c => {
@@ -2241,8 +2348,9 @@ function renderDeck(deck) {
   });
   // companion (Deck Info 'Companion', e.g. "Kaheera, the Orphanguard (MUL 47) - outside the 100"):
   // shown smaller beside the commander and never counted in the deck, even if it's still listed in the 100
-  const compName = String((deck.info || {}).Companion || '').split(/\s+\(|\s+[\u2014\u2013-]\s+/)[0].trim().toLowerCase();
-  const isComp = c => !!compName && (String(c.n).toLowerCase() === compName || frontLc(c.n) === compName);
+  const edC = editsFor(deck);
+  const compName = edC.comp ? frontLc(edC.comp.n) : String((deck.info || {}).Companion || '').split(/\s+\(|\s+[\u2014\u2013-]\s+/)[0].trim().toLowerCase();
+  const isComp = c => !!compName && frontLc(c.n) === compName;
   if (compName) {
     const comp = deck.main.find(isComp) || CARDS.find(isComp);
     if (comp) {
@@ -2266,10 +2374,10 @@ function renderDeck(deck) {
   const order = [...bySection.keys()].sort((a, b) => (/^lands?$/i.test(a) ? 1 : 0) - (/^lands?$/i.test(b) ? 1 : 0));
 
   const editable = deckEditable(deck), ed = editsFor(deck);
-  const outN = Object.values(ed.out).reduce((s, q) => s + q, 0), inN = ed.add.length;
+  const outN = Object.values(ed.out).reduce((s, q) => s + q, 0), inN = ed.add.length + (ed.comp ? 1 : 0);
   const total = deck.main.filter(c => !isComp(c)).reduce((s, c) => s + c.q, 0);
   const compOut = Object.keys(ed.out).filter(n => isComp({ n })).reduce((t, n) => t + ed.out[n], 0);
-  const now = total - (outN - compOut) + inN;
+  const now = total - (outN - compOut) + ed.add.length;
   // Commander decks are 100 cards counting the commander (the companion is extra)
   const target = cmdNames.length ? 100 : 0;
   const need = target ? target - now : 0;
@@ -2288,6 +2396,10 @@ function renderDeck(deck) {
     body.append(bar);
   }
   if (outN || inN) body.append(pendingPanel(deck));
+  // rules check on the deck as it would be after pending changes (commander included, companion excluded)
+  const after = deck.main.filter(c => !ed.out[c.n]).concat(ed.add.map(a => Object.assign({}, a.c, { q: 1 })));
+  const rh = rulesHints(deck, after, cmdNames, compName);
+  if (rh) body.append(rh);
 
   const fig = c => {
     const out = ed.out[c.n] || 0;
@@ -2345,7 +2457,8 @@ function pendingPanel(deck) {
   const outs = Object.entries(ed.out), ins = ed.add;
   box.innerHTML = `<h3>Pending changes</h3>
     ${outs.map(([n, q]) => `<div class="pend-line out">\u2212 ${q > 1 ? q + '\u00d7 ' : ''}${esc(n)}</div>`).join('')}
-    ${ins.map(a => `<div class="pend-line in">+ ${esc(a.n)} <span class="pr-sub">${esc(a.s)} #${esc(a.cn)}${a.where ? ' \u00b7 from ' + esc(a.where) : ''}</span></div>`).join('')}`;
+    ${ins.map(a => `<div class="pend-line in">+ ${esc(a.n)} <span class="pr-sub">${esc(a.s)} #${esc(a.cn)}${a.where ? ' \u00b7 from ' + esc(a.where) : ''}</span></div>`).join('')}
+    ${ed.comp ? `<div class="pend-line in">Companion: ${esc(ed.comp.n)} <span class="pr-sub">(outside the 100)</span></div>` : ''}`;
   const acts = document.createElement('div'); acts.className = 'deck-actions';
   const save = document.createElement('button'); save.type = 'button'; save.className = 'btn primary'; save.textContent = 'Save changes';
   const undo = document.createElement('button'); undo.type = 'button'; undo.className = 'btn'; undo.textContent = 'Undo all';
@@ -2364,6 +2477,7 @@ function saveDeckEdits(deck) {
   const lines = [];
   Object.entries(ed.out).forEach(([n, q]) => lines.push(`- out: ${q > 1 ? q + ' ' : ''}${n}`));
   ed.add.forEach(a => lines.push(`- in: ${a.n} [${a.s} ${a.cn}]`));
+  if (ed.comp) lines.push(`- companion: ${ed.comp.n} [${ed.comp.s} ${ed.comp.cn}]`);
   if (!lines.length) return;
   const phys = deckKind(deck);
   const moves = [];

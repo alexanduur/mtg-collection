@@ -6,6 +6,7 @@ to that deck's sheet in mtg_collection.xlsx.
 Lines it reads (everything else in the issue is ignored):
     - out: Card Name
     - in: Card Name [SET NUM]
+    - companion: Card Name [SET NUM]   (sets the Deck Info "Companion" line; takes the card out of the 100 if it's there)
 Only decks laid out as a flat list (Qty | Card | Set | Collector # | ... | Deck Info) can be edited.
 The Deck Info panel in columns K-L is left exactly where it is.
 
@@ -18,7 +19,7 @@ import sys
 import openpyxl
 
 XLSX = "mtg_collection.xlsx"
-LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
+LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in|companion)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
                   r"(?:\s+\[(?P<set>[A-Za-z0-9]{2,6})\s+(?P<num>[^\]]+)\])?\s*$", re.I)
 CARD_COLS = 10          # A-J: Qty, Card, Set, Collector #, Color, Mana, Rarity, Type, Legality, Pulled from
 
@@ -73,7 +74,17 @@ def main():
     uses_pulled = header[9] == "Pulled from"
 
     done, problems = [], []
+    companion = None
     for op in ops:
+        if op["op"] == "companion":
+            # a companion lives outside the 100
+            for vals in rows:
+                if norm(vals[1]) == norm(op["name"]):
+                    vals[0] = 0
+            rows = [v for v in rows if (v[0] or 0) > 0]
+            companion = op
+            done.append(f"companion: {op['name']}")
+            continue
         if op["op"] == "out":
             left = op["qty"]
             for vals in rows:
@@ -123,6 +134,14 @@ def main():
         for c in range(CARD_COLS):
             ws.cell(r, c + 1).value = vals[c]
     total = sum(int(v[0] or 0) for v in rows)
+    if companion:
+        label = companion["name"] + (f" ({companion['set']} {companion['num']})" if companion["set"] else "") + " \u2014 outside the 100"
+        info_rows = [r for r in range(2, ws.max_row + 2) if ws.cell(r, 11).value]
+        row = next((r for r in info_rows if str(ws.cell(r, 11).value).strip().lower() == "companion"), None)
+        if row is None:
+            row = (max(info_rows) + 1) if info_rows else 2
+            ws.cell(row, 11).value = "Companion"
+        ws.cell(row, 12).value = label
     # keep a "Total Cards" line in the Deck Info panel in step
     for r in range(2, ws.max_row + 1):
         if str(ws.cell(r, 11).value or "").strip().lower() == "total cards":
@@ -134,7 +153,10 @@ def main():
     with open("/tmp/deck_commit_msg.txt", "w", encoding="utf-8") as fh:
         outs = [d[2:] for d in done if d.startswith("−")]
         ins = [d[2:].split(" (")[0] for d in done if d.startswith("+")]
-        if outs and ins:
+        comp = [d[len("companion: "):] for d in done if d.startswith("companion: ")]
+        if comp and not outs and not ins:
+            fh.write(f"{sheet}: {comp[0]} is now the companion")
+        elif outs and ins:
             fh.write(f"{sheet}: swap {', '.join(outs)} for {', '.join(ins)}")
         elif ins:
             fh.write(f"{sheet}: add {', '.join(ins)}")
