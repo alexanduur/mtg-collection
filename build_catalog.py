@@ -628,6 +628,8 @@ def enrich_decks(decks, by_key, by_name, by_name_all):
                 j["section"] = entry.get("section", "")
                 if entry.get("pulled"):
                     j["pulled"] = entry["pulled"]
+                if not entry.get("set"):
+                    j["noset"] = 1
                 j["notes"] = entry.get("notes", "")
                 enriched.append(j)
             deck[side_key] = enriched
@@ -1326,7 +1328,8 @@ PAGE = r"""<!DOCTYPE html>
   .sc.lead { box-shadow: 0 0 0 2px var(--gold); cursor: default; }
   .sc.bad { box-shadow: 0 0 0 2px var(--red); opacity: .6; }
   .sc .qty { top: .3rem; right: .3rem; }
-  .sc.foil::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  .card.foil-art .frame { position: relative; }
+  .card.foil-art .frame::after, .sc.foil::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
     background: linear-gradient(115deg, rgba(255,0,128,.0) 20%, rgba(255,90,170,.35) 32%, rgba(255,220,90,.35) 40%,
                 rgba(120,255,170,.35) 48%, rgba(90,200,255,.38) 56%, rgba(170,120,255,.35) 64%, rgba(255,0,128,0) 76%);
     background-size: 250% 250%; mix-blend-mode: color-dodge; opacity: .75; animation: bkFoil 6s linear infinite; }
@@ -2508,7 +2511,9 @@ function renderDeck(deck) {
   const rh = rulesHints(deck, after, cmdNames, compName);
   if (rh) body.append(rh);
 
-  const fig = c => {
+  const fig = c0 => {
+    const art = (typeof BASIC_ART !== 'undefined' && c0.noset && isBasic(c0.n)) ? BASIC_ART[c0.n.replace(/^Snow-Covered /, '')] : null;
+    const c = art ? Object.assign({}, c0, { i: art.i, th: art.th, s: art.s, cn: art.cn }) : c0;
     const out = ed.out[c.n] || 0;
     const actions = editable ? [
       ['Replace this card', () => openCardPicker(deck, c), 'primary'],
@@ -2516,6 +2521,7 @@ function renderDeck(deck) {
       [out ? 'Keep it (undo remove)' : 'Remove from deck', () => { if (out) delete ed.out[c.n]; else ed.out[c.n] = c.q; renderDeck(deck); }, out ? '' : 'danger'],
     ] : null;
     const f = cardFigure(c, { onClick: () => openDetail(c, { actions }), binderSpotMark: true });
+    if (art) f.classList.add('foil-art');
     if (out) { f.classList.add('pend-out'); const b = document.createElement('span'); b.className = 'pend-tag out'; b.textContent = 'OUT'; f.querySelector('.fwrap').append(b); }
     return f;
   };
