@@ -1438,6 +1438,9 @@ PAGE = r"""<!DOCTYPE html>
   .ck-list { color: var(--text-dim); font-size: .88rem; }
   .ck-pick { padding: .1rem 0; font-size: .8rem; }
   #ppSearch { display: block; width: calc(100% - 2.5rem); margin: .5rem 1.25rem 0; }
+  .pp-filters { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .5rem 1.25rem 0; }
+  .pp-filters select { flex: 1 1 9rem; }
+  @media (max-width: 640px) { .pp-filters select { flex: 1 1 42%; min-width: 0; } #ppSearch, .pp-filters { margin-left: 1rem; margin-right: 1rem; } #ppSearch { width: calc(100% - 2rem); } }
   .sheet-acts { margin: 0 0 .8rem; }
   .card.pend-out .frame { opacity: .35; }
   .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
@@ -2318,9 +2321,38 @@ function openCardPicker(deck, replacing) {
   if (!q) { q = document.createElement('input'); q.type = 'search'; q.id = 'ppSearch'; q.placeholder = 'Search your cards, e.g. o:equip t:cat'; q.autocomplete = 'off'; el('ppNote').after(q); }
   q.style.display = ''; q.value = '';
   const pool = BCARDS.filter(c => !inDeck.has(frontLc(c.n)) && (ci === null ? true : (c.cmd && [...String(c.ci || '')].every(x => ci.includes(x)))));
+  // filters: colour, type, mana value, rarity, sort
+  let fb = el('ppFilters');
+  if (!fb) {
+    fb = document.createElement('div'); fb.id = 'ppFilters'; fb.className = 'pp-filters';
+    fb.innerHTML = `<select id="ppColor"><option value="">Any colour</option></select>
+      <select id="ppType"><option value="">Any type</option></select>
+      <select id="ppMv"><option value="">Any mana value</option>${['0','1','2','3','4','5','6','7+'].map(v => `<option value="${v}">Mana value ${v}</option>`).join('')}</select>
+      <select id="ppRarity"><option value="">Any rarity</option></select>
+      <select id="ppSort"><option value="name">Sort: name</option><option value="mv">Sort: mana value</option><option value="price">Sort: price, high to low</option><option value="qty">Sort: most copies</option></select>
+      <button class="reset" type="button" id="ppReset">Clear</button>`;
+    q.after(fb);
+    TYPE_WORDS.forEach(w => { const o = document.createElement('option'); o.value = w; o.textContent = w; el('ppType').append(o); });
+  }
+  fb.style.display = '';
+  // colour and rarity choices come from what's in the pool
+  const colSel = el('ppColor'), rarSel = el('ppRarity');
+  colSel.length = 1; rarSel.length = 1;
+  PIPS.map(p => p[0]).filter(n => pool.some(c => c.c === n)).forEach(n => { const o = document.createElement('option'); o.value = n; o.textContent = n; colSel.append(o); });
+  [...new Set(pool.map(c => c.r))].filter(Boolean).sort(byRarity).forEach(r => { const o = document.createElement('option'); o.value = r; o.textContent = r; rarSel.append(o); });
+  ['ppColor', 'ppType', 'ppMv', 'ppRarity'].forEach(id => el(id).value = '');
+  el('ppSort').value = 'name';
+  const mvOk = c => { const v = el('ppMv').value; if (!v) return true; if (/\bLand\b/.test(frontType(c))) return false; const m = manaValue(c); return v === '7+' ? m >= 7 : m === +v; };
   const draw = () => {
     const terms = parseQuery(q.value);
-    const list = (terms.length ? pool.filter(c => matches(c, terms)) : pool).slice(0, 90);
+    const col = el('ppColor').value, typ = el('ppType').value, rar = el('ppRarity').value, sort = el('ppSort').value;
+    let list = pool.filter(c => (!terms.length || matches(c, terms)) && (!col || c.c === col)
+      && (!typ || (c.t || '').includes(typ)) && (!rar || c.r === rar) && mvOk(c));
+    const cmp = { name: (a, b) => a.n.localeCompare(b.n), mv: (a, b) => isLand(a) - isLand(b) || manaValue(a) - manaValue(b) || a.n.localeCompare(b.n),
+                  price: (a, b) => (b.p || 0) - (a.p || 0), qty: (a, b) => b.q - a.q || a.n.localeCompare(b.n) }[sort];
+    list.sort(cmp);
+    el('ppNote').innerHTML = `Cards you own${ci !== null ? ` in the commander\u2019s colours (${esc(ci || 'colorless')})` : ''} &middot; <b>${list.length}</b> match${list.length === 1 ? '' : 'es'}${list.length > 90 ? ', showing the first 90' : ''}. Tap one.`;
+    list = list.slice(0, 90);
     grid.innerHTML = '';
     if (!list.length) { grid.innerHTML = '<div class="empty-deck">No matching cards.</div>'; return; }
     list.forEach(c => {
@@ -2330,6 +2362,8 @@ function openCardPicker(deck, replacing) {
     });
   };
   let t; q.oninput = () => { clearTimeout(t); t = setTimeout(draw, 140); };
+  ['ppColor', 'ppType', 'ppMv', 'ppRarity', 'ppSort'].forEach(id => el(id).onchange = draw);
+  el('ppReset').onclick = () => { q.value = ''; ['ppColor', 'ppType', 'ppMv', 'ppRarity'].forEach(id => el(id).value = ''); el('ppSort').value = 'name'; draw(); };
   draw();
   if (!dlgP.open) dlgP.showModal();
   setTimeout(() => q.focus(), 50);
@@ -2361,6 +2395,7 @@ function pickPrinting(deck, replacing, c) {
   el('ppTitle').textContent = `Which ${c.n}?`;
   el('ppNote').textContent = `You own ${prints.length} printings. Tap the one going in the deck.`;
   if (el('ppSearch')) el('ppSearch').style.display = 'none';
+  if (el('ppFilters')) el('ppFilters').style.display = 'none';
   grid.innerHTML = '';
   prints.forEach(p => {
     const src = p.img || `https://api.scryfall.com/cards/${encodeURIComponent(p.s.toLowerCase())}/${encodeURIComponent(p.cn)}?format=image&version=small`;
@@ -3308,6 +3343,7 @@ async function openPrintings(name, current, onDone) {
   const chosen = new Map((current || []).map(x => [keyOf(x), x]));
   const doneBtn = el('ppDone'); doneBtn.style.display = '';
   if (el('ppSearch')) el('ppSearch').style.display = 'none';
+  if (el('ppFilters')) el('ppFilters').style.display = 'none';
   const label = () => { doneBtn.textContent = chosen.size ? `Done \u2014 ${chosen.size} chosen` : 'Done (track the cheapest)'; };
   label();
   doneBtn.onclick = () => { onDone([...chosen.values()]); dlgP.close(); };
