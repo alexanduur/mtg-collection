@@ -46,7 +46,8 @@ built decks), loose before precon copies.
 When the owner sends a decklist (e.g. an Arena list) and asks for it built from his collection: keep every
 card he owns, replace each missing card with the closest owned card for the same job (same colours, legal
 in the format; mana creatures/rocks for ramp, big non-Humans for Kinnan-style cheats, draw for draw,
-counters/removal for interaction, duals for lands), using free copies first. Add it as a list-only
+counters/removal for interaction, duals for lands). Pick the strongest card even if another deck uses it -
+he would rather decks share a card than play a weaker one. Add it as a list-only
 "<Name> Commander" tab (Qty | Card | Set | Collector # | ... | Pulled from, Deck Info in K-L,
 Source "List only (not built yet)") so he can edit it on the site, and tell him every swap.
 
