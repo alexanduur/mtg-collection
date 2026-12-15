@@ -1470,6 +1470,7 @@ PAGE = r"""<!DOCTYPE html>
   .pend-line { font-size: .9rem; padding: .1rem 0; } .pend-line.out { color: var(--red); } .pend-line.in { color: var(--green); }
   #prints { max-width: 980px; max-height: 88vh; overflow-y: auto; }
   .pp-head { padding: 1rem 1.25rem .2rem; }
+  .pp-back { display: block; margin: 0 0 .4rem; padding: 0; font-size: .9rem; }
   .pp-head h2 { margin: 0; font-weight: 400; font-size: 1.2rem; padding-right: 2rem; }
   #ppGrid { padding: .6rem 1.25rem 1.25rem; }
   .pp-cap { font-size: .74rem; line-height: 1.3; margin-top: .3rem; color: var(--text-dim); }
@@ -1775,7 +1776,7 @@ PAGE = r"""<!DOCTYPE html>
 <img id="hoverCard" alt="" hidden>
 <dialog id="prints">
   <button class="close" id="closePrints" aria-label="Close">&times;</button>
-  <div class="pp-head"><h2 id="ppTitle"></h2><p class="pr-sub" id="ppNote"></p>
+  <div class="pp-head"><button class="link-btn pp-back" type="button" id="ppBack" style="display:none">&larr; Back to cards</button><h2 id="ppTitle"></h2><p class="pr-sub" id="ppNote"></p>
     <button class="btn primary" type="button" id="ppDone">Done</button></div>
   <div class="grid small" id="ppGrid"></div>
 </dialog>
@@ -1966,17 +1967,21 @@ function whereIs(c) {
   // decks that physically exist: precons (their own copies) and built decks (Jodah, Najeela);
   // list-only tabs aren't put together, so they don't hold any cards
   const decks = [];
+  let inDecks = 0;
   DECKS.forEach(d => {
     const kind = deckKind(d);
     if (!kind) return;
     const n = [...(d.main || []), ...(d.side || [])].filter(x => front(x.n) === name).reduce((s, x) => s + (x.q || 1), 0);
     if (!n) return;
+    inDecks += n;
     decks.push(`${esc(d.sheet)} <span class="pr-sub">(${kind}${n > 1 ? ', ' + n + ' copies' : ''})</span>`);
   });
   if (decks.length) lines.push(`<div><b>Decks</b> ${decks.join(' &middot; ')}</div>`);
   // box sections for the rest
   const secs = [...new Set(owned.flatMap(x => x.ph || []))].map(x => SECTION_NAME[x] || x);
-  if (secs.length && total > inBinder) lines.push(`<div><b>Box</b> ${esc(secs.join(', '))} section${secs.length > 1 ? 's' : ''}${inBinder ? ` (the ${total - inBinder} not in the binder)` : ''}</div>`);
+  // what's left after the binder and the decks is in the box (a copy shared by two decks counts once per deck, so clamp)
+  const inBox = Math.max(0, total - inBinder - inDecks);
+  if (secs.length && inBox) lines.push(`<div><b>Box</b> ${esc(secs.join(', '))} section${secs.length > 1 ? 's' : ''}${inBox < total ? ` (${inBox} cop${inBox === 1 ? 'y' : 'ies'})` : ''}</div>`);
   return `<div class="loc"><div class="pr-sub">Where it is &middot; ${total} cop${total === 1 ? 'y' : 'ies'} owned</div>${lines.join('')}</div>`;
 }
 dlg.onclick = e => { if (e.target === dlg) dlg.close(); };
@@ -2346,8 +2351,9 @@ function saveDeckEdits(deck) {
 }
 
 /* card picker for Replace / Add: cards you own that the deck can use, then which of your printings */
-function openCardPicker(deck, replacing) {
+function openCardPicker(deck, replacing, restore) {
   const dlgP = el('prints'), grid = el('ppGrid');
+  el('ppBack').style.display = 'none';
   el('ppTitle').textContent = replacing ? `Replace ${replacing.n}` : `Add a card to ${deck.sheet}`;
   const ci = deckCommanderCI(deck);
   const ed0 = editsFor(deck);
@@ -2379,6 +2385,7 @@ function openCardPicker(deck, replacing) {
   [...new Set(pool.map(c => c.r))].filter(Boolean).sort(byRarity).forEach(r => { const o = document.createElement('option'); o.value = r; o.textContent = r; rarSel.append(o); });
   ['ppColor', 'ppType', 'ppMv', 'ppRarity'].forEach(id => el(id).value = '');
   el('ppSort').value = 'name';
+  if (restore) { q.value = restore.q || ''; ['ppColor', 'ppType', 'ppMv', 'ppRarity', 'ppSort'].forEach(id => { if (restore[id] != null) el(id).value = restore[id]; }); }
   const mvOk = c => { const v = el('ppMv').value; if (!v) return true; if (/\bLand\b/.test(frontType(c))) return false; const m = manaValue(c); return v === '7+' ? m >= 7 : m === +v; };
   const draw = () => {
     const terms = parseQuery(q.value);
@@ -2408,7 +2415,8 @@ function openCardPicker(deck, replacing) {
   el('ppReset').onclick = () => { q.value = ''; ['ppColor', 'ppType', 'ppMv', 'ppRarity'].forEach(id => el(id).value = ''); el('ppSort').value = 'name'; draw(); };
   draw();
   if (!dlgP.open) dlgP.showModal();
-  setTimeout(() => q.focus(), 50);
+  if (restore) setTimeout(() => { dlgP.scrollTop = restore.scroll || 0; }, 0);
+  else setTimeout(() => q.focus(), 50);
 }
 function ownedPrintings(name) {
   const out = [], seen = new Set();
@@ -2448,11 +2456,17 @@ function pickPrinting(deck, replacing, c) {
     if (replacing) ed.out[replacing.n] = replacing.q;
     const own = ownedInfo(c.n);
     ed.add.push({ n: c.n, s: p.s, cn: p.cn, c, img: p.img || '', where: own ? own.where : '' });
+    el('ppBack').style.display = 'none';
     el('prints').close();
     renderDeck(deck);
   };
   if (prints.length <= 1) { finish(prints[0] || { s: c.s, cn: c.cn }); return; }
   const grid = el('ppGrid');
+  const saved = { q: el('ppSearch') ? el('ppSearch').value : '', scroll: el('prints').scrollTop };
+  ['ppColor', 'ppType', 'ppMv', 'ppRarity', 'ppSort'].forEach(id => { if (el(id)) saved[id] = el(id).value; });
+  const back = el('ppBack'); back.style.display = '';
+  back.onclick = () => openCardPicker(deck, replacing, saved);
+  el('prints').scrollTop = 0;
   el('ppTitle').textContent = `Which ${c.n}?`;
   el('ppNote').textContent = `You own ${prints.length} printings. Tap the one going in the deck.`;
   if (el('ppSearch')) el('ppSearch').style.display = 'none';
@@ -3415,6 +3429,7 @@ async function openPrintings(name, current, onDone) {
   const keyOf = x => `${x.set}|${x.num}|${x.foil ? 1 : 0}`;
   const chosen = new Map((current || []).map(x => [keyOf(x), x]));
   const doneBtn = el('ppDone'); doneBtn.style.display = '';
+  el('ppBack').style.display = 'none';
   if (el('ppSearch')) el('ppSearch').style.display = 'none';
   if (el('ppFilters')) el('ppFilters').style.display = 'none';
   const label = () => { doneBtn.textContent = chosen.size ? `Done \u2014 ${chosen.size} chosen` : 'Done (track the cheapest)'; };
