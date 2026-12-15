@@ -1232,10 +1232,16 @@ PAGE = r"""<!DOCTYPE html>
   .deck-cmdr .lbl { display: block; text-align: center; color: var(--gold); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; margin-bottom: .4rem; }
   .deck-cmdr .frame { box-shadow: 0 0 0 2px var(--gold), 0 8px 30px rgba(0,0,0,.6), 0 0 26px rgba(220,194,113,.35); }
   .deck-cmdr .meta { text-align: center; }
+  .deck-cmdr { align-items: flex-end; }
+  .deck-cmdr figure.companion { width: 165px; }
+  .deck-cmdr figure.companion .lbl { color: #b9d8a6; }
+  .deck-cmdr figure.companion .frame { box-shadow: 0 0 0 2px #8fbf73, 0 6px 22px rgba(0,0,0,.55); }
+  .deck-need { color: var(--gold); font-weight: 700; }
   @media (max-width: 860px) {
     .deck-top { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
     .deck-cmdr { order: -1; justify-content: center; }
     .deck-cmdr figure { width: min(46vw, 200px); }
+    .deck-cmdr figure.companion { width: min(30vw, 130px); }
   }
   .deck-head h2 { margin: 0 0 .3rem; font-size: 1.5rem; font-weight: 400; }
   .deck-head p { margin: 0; color: var(--text-dim); font-size: .9rem; max-width: 68ch; }
@@ -2233,10 +2239,25 @@ function renderDeck(deck) {
     f.querySelector('.nm-top') && f.querySelector('.nm-top').remove();
     cbox.append(f);
   });
+  // companion (Deck Info 'Companion', e.g. "Kaheera, the Orphanguard (MUL 47) - outside the 100"):
+  // shown smaller beside the commander and never counted in the deck, even if it's still listed in the 100
+  const compName = String((deck.info || {}).Companion || '').split(/\s+\(|\s+[\u2014\u2013-]\s+/)[0].trim().toLowerCase();
+  const isComp = c => !!compName && (String(c.n).toLowerCase() === compName || frontLc(c.n) === compName);
+  if (compName) {
+    const comp = deck.main.find(isComp) || CARDS.find(isComp);
+    if (comp) {
+      const f = cardFigure(comp, { qtyBadge: false, onClick: () => openDetail(comp), binderSpotMark: true });
+      f.classList.add('companion');
+      const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = 'Companion';
+      f.prepend(lbl);
+      f.querySelector('.nm-top') && f.querySelector('.nm-top').remove();
+      cbox.append(f);
+    }
+  }
   el('deckTop').classList.toggle('no-cmdr', !cbox.children.length);
 
   const bySection = new Map();
-  deck.main.filter(c => !isCmdr(c)).forEach(c => {
+  deck.main.filter(c => !isCmdr(c) && !isComp(c)).forEach(c => {
     const key = c.section || 'Other';
     if (!bySection.has(key)) bySection.set(key, []);
     bySection.get(key).push(c);
@@ -2246,10 +2267,16 @@ function renderDeck(deck) {
 
   const editable = deckEditable(deck), ed = editsFor(deck);
   const outN = Object.values(ed.out).reduce((s, q) => s + q, 0), inN = ed.add.length;
-  const total = deck.main.reduce((s, c) => s + c.q, 0);
+  const total = deck.main.filter(c => !isComp(c)).reduce((s, c) => s + c.q, 0);
+  const compOut = Object.keys(ed.out).filter(n => isComp({ n })).reduce((t, n) => t + ed.out[n], 0);
+  const now = total - (outN - compOut) + inN;
+  // Commander decks are 100 cards counting the commander (the companion is extra)
+  const target = cmdNames.length ? 100 : 0;
+  const need = target ? target - now : 0;
   const h = document.createElement('p');
   h.className = 'deck-info';
-  h.innerHTML = `<b>${total - outN + inN}</b> main deck cards${outN || inN ? ` <span class="pr-sub">(after your ${outN + inN} pending change${outN + inN === 1 ? '' : 's'})</span>` : ''}`
+  h.innerHTML = `<b>${now}</b>${target ? ` / ${target}` : ''} main deck cards${outN || inN ? ` <span class="pr-sub">(after your ${outN + inN} pending change${outN + inN === 1 ? '' : 's'})</span>` : ''}`
+    + (need > 0 ? ` &middot; <span class="deck-need">pick ${need} more card${need === 1 ? '' : 's'}</span>` : need < 0 ? ` &middot; <span class="deck-need">${-need} card${need === -1 ? '' : 's'} too many</span>` : '')
     + (editable ? ' &middot; tap a card to replace or remove it' : ' &middot; <span class="pr-sub">this tab can\u2019t be edited here \u2014 ask Claude</span>');
   body.appendChild(h);
 
