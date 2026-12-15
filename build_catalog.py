@@ -1933,6 +1933,22 @@ function cardFigure(c, { qtyBadge = true, onClick, small = false, binderMark = f
 }
 
 const dlg = el('detail');
+// copies you own: of this printing, and of the card overall with its other printings
+function copiesText(c) {
+  const nm = frontLc(c.n);
+  const rows = CARDS.filter(x => frontLc(x.n) === nm);
+  if (!rows.length) return String(c.q);
+  const total = rows.reduce((t, x) => t + x.q, 0);
+  const set = String(c.s || '').split(',')[0].trim().toUpperCase(), num = String(c.cn || '').split(',')[0].trim();
+  const has = x => { const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
+                     return ns.some((n, k) => n === num && (ss[k] || ss[0]) === set); };
+  const mine = rows.filter(has), others = rows.filter(x => !has(x));
+  const here = mine.reduce((t, x) => t + x.q, 0);
+  const otherList = others.flatMap(x => { const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
+                                          return ns.map((n, k) => `${ss[k] || ss[0]} #${n}`); });
+  if (!others.length) return `${total}`;
+  return `${here || 0} of this printing &middot; <b>${total}</b> in all <span class="pr-sub">(also ${esc(otherList.join(', '))})</span>`;
+}
 function openDetail(c, opts) {
   el('sheet').innerHTML = `
     <div>${c.i ? `<img alt="${esc(c.n)}" src="${esc(c.i)}">` : ''}</div>
@@ -1942,7 +1958,7 @@ function openDetail(c, opts) {
       <dl>
         <dt>Mana</dt><dd>${esc(c.m || '—')}${/\bLand\b/.test(c.t || '') && !c.m ? '' : ` &middot; mana value ${manaValue(c)}`}</dd>
         <dt>Printing</dt><dd>${esc(c.s)} #${esc(c.cn)} &middot; ${esc(c.r)}</dd>
-        <dt>Copies</dt><dd>${c.q}</dd>
+        <dt>Copies</dt><dd>${copiesText(c)}</dd>
         <dt>Price</dt><dd>${c.p ? '$' + c.p.toFixed(2) + ' each' : 'not listed'}</dd>
         ${c.fo ? `<dt>Foil</dt><dd>${c.fo === c.q ? (c.q > 1 ? 'all ' + c.q + ' copies' : 'yes') : c.fo + ' of ' + c.q + ' copies'}</dd>` : ''}
         ${c.dk && c.dk.length ? `<dt>In decks</dt><dd>${esc(c.dk.join(', '))}${c.sh ? ' \u2014 one copy, shared' : (c.dk.length > 1 ? ' \u2014 a separate copy in each' : '')}</dd>` : ''}
@@ -2005,7 +2021,12 @@ function whereIs(c) {
   const preconNames = new Set(precon.map(p => p.d.sheet));
   // copies held by built decks: a copy shared by several decks counts once (one per printing)
   const perPrint = {};
-  built.forEach(b => b.es.forEach(x => { const k = prKey(x); perPrint[k] = Math.max(perPrint[k] || 0, x.q || 1); }));
+  built.forEach(b => b.es.forEach(x => { const k = prKey(x); perPrint[k] = (perPrint[k] || 0) + (x.q || 1); }));
+  const ownedOf = k => { const [ps, pn] = k.split(' ');
+    return owned.filter(x => { const ss = String(x.s || '').split(',').map(v => v.trim().toUpperCase()), ns = String(x.cn || '').split(',').map(v => v.trim());
+                               return ns.some((n, j) => n === pn && (ss[j] || ss[0]) === ps); }).reduce((t, x) => t + x.q, 0); };
+  // more decks than copies of a printing = a shared copy, so cap at what you own
+  Object.keys(perPrint).forEach(k => { const o = ownedOf(k); if (o) perPrint[k] = Math.min(perPrint[k], o); });
   const builtCopies = Object.values(perPrint).reduce((s, q) => s + q, 0);
   // what each precon still holds: its copies minus the ones a built deck says it took from it
   const taken = {};
