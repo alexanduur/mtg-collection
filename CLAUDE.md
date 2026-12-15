@@ -42,6 +42,14 @@ A built deck's "Pulled from" column says where each copy came from; a copy from 
 or a precon doesn't empty a binder pocket. When building a deck, use free copies first (not ones in other
 built decks), loose before precon copies.
 
+## Deck from a list ("best available")
+When the owner sends a decklist (e.g. an Arena list) and asks for it built from his collection: keep every
+card he owns, replace each missing card with the closest owned card for the same job (same colours, legal
+in the format; mana creatures/rocks for ramp, big non-Humans for Kinnan-style cheats, draw for draw,
+counters/removal for interaction, duals for lands), using free copies first. Add it as a list-only
+"<Name> Commander" tab (Qty | Card | Set | Collector # | ... | Pulled from, Deck Info in K-L,
+Source "List only (not built yet)") so he can edit it on the site, and tell him every swap.
+
 ## What's new
 `changes.py` builds the What's new tab from the commit history of `mtg_collection.xlsx`, so the
 commit message is what the owner reads there: write it for him, e.g. "Add 18 cards from the
