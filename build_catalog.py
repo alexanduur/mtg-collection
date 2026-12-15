@@ -2247,13 +2247,25 @@ let decksBuilt = false;
 function buildDeckPicker() {
   decksBuilt = true;
   const picker = el('deckPicker');
-  DECKS.forEach((d, i) => {
+  // the deck you looked at last goes first (remembered on this device)
+  const keyOf = d => d.sheet + '|' + d.name;
+  let last = null;
+  try { last = localStorage.getItem('lastDeck'); } catch (e) {}
+  const lastI = DECKS.findIndex(d => keyOf(d) === last);
+  const order = DECKS.map((d, i) => i);
+  if (lastI > 0) { order.splice(lastI, 1); order.unshift(lastI); }
+  order.forEach(i => {
+    const d = DECKS[i];
     const o = document.createElement('option');
     o.value = i; o.textContent = `${d.sheet} \u2014 ${d.name}`;
     picker.appendChild(o);
   });
-  picker.onchange = () => renderDeck(DECKS[picker.value]);
-  if (DECKS.length) renderDeck(DECKS[0]);
+  picker.onchange = () => {
+    const d = DECKS[picker.value];
+    try { localStorage.setItem('lastDeck', keyOf(d)); } catch (e) {}
+    renderDeck(d);
+  };
+  if (DECKS.length) { picker.value = order[0]; renderDeck(DECKS[order[0]]); }
   else el('deckBody').innerHTML = '<div class="empty"><b>No deck tabs found.</b></div>';
 }
 
