@@ -2448,6 +2448,17 @@ function rulesHints(deck, cards, cmdNames, compName) {
   });
   return box;
 }
+// a precon card that's been pulled into a built deck: greyed out, with where it went
+function markTaken(deck, c, f) {
+  if (deckKind(deck) !== 'precon' || isBasic(c.n)) return;     // basics aren't tracked, so they can't be counted
+  const st = preconState(c.n)[deck.sheet];
+  if (!st || st.left >= st.n) return;
+  if (!st.left) f.classList.add('pick-used');
+  const b = document.createElement('span'); b.className = 'pend-tag used';
+  b.textContent = 'IN ' + st.takers.join(' \u00b7 ').toUpperCase() + (st.left ? ` (${st.n - st.left} of ${st.n})` : '');
+  f.querySelector('.fwrap').append(b);
+  f.title = `${c.n} \u2014 taken out for ${st.takers.join(' & ')}`;
+}
 function renderDeck(deck) {
   CURRENT_DECK = deck;
   el('deckName').textContent = deck.name;
@@ -2469,6 +2480,7 @@ function renderDeck(deck) {
     const f = cardFigure(c, { qtyBadge: false, onClick: () => openDetail(c), binderSpotMark: true });
     const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = 'Commander';
     f.prepend(lbl);
+    markTaken(deck, c, f);
     f.querySelector('.nm-top') && f.querySelector('.nm-top').remove();
     cbox.append(f);
   });
@@ -2554,17 +2566,7 @@ function renderDeck(deck) {
     ] : null;
     const f = cardFigure(c, { onClick: () => openDetail(c, { actions }), binderSpotMark: true });
     if (art) f.classList.add('foil-art');
-    // a precon card that's been pulled into a built deck: greyed out, with where it went
-    if (deckKind(deck) === 'precon' && !isBasic(c.n)) {     // basics aren't tracked, so they can't be counted
-      const st = preconState(c.n)[deck.sheet];
-      if (st && st.left < st.n) {
-        if (!st.left) f.classList.add('pick-used');
-        const b = document.createElement('span'); b.className = 'pend-tag used';
-        b.textContent = 'IN ' + st.takers.join(' \u00b7 ').toUpperCase() + (st.left ? ` (${st.n - st.left} of ${st.n})` : '');
-        f.querySelector('.fwrap').append(b);
-        f.title = `${c.n} \u2014 taken out for ${st.takers.join(' & ')}`;
-      }
-    }
+    markTaken(deck, c, f);
     if (out) { f.classList.add('pend-out'); const b = document.createElement('span'); b.className = 'pend-tag out'; b.textContent = 'OUT'; f.querySelector('.fwrap').append(b); }
     return f;
   };
