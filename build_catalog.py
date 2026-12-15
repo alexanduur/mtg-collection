@@ -1293,7 +1293,7 @@ PAGE = r"""<!DOCTYPE html>
     background-size: 250% 250%; mix-blend-mode: color-dodge; opacity: .75; animation: bkFoil 6s linear infinite; }
   .sc-fb { height: 100%; display: grid; place-items: start center; padding: .45rem; text-align: center; font-size: .78rem;
            border-radius: inherit; background: #c8b48a; color: #111; }
-  #hoverCard { position: fixed; z-index: 50; width: 250px; border-radius: 4.75% / 3.5%; pointer-events: none;
+  #hoverCard { position: fixed; z-index: 50; width: 300px; border-radius: 4.75% / 3.5%; pointer-events: none;
                box-shadow: 0 6px 24px rgba(0,0,0,.7); }
   #bdecklist .deckrow .nm { cursor: pointer; }
   #bdecklist .deckrow .nm:hover { color: var(--red); }
@@ -1872,8 +1872,15 @@ function cardFigure(c, { qtyBadge = true, onClick, small = false, binderMark = f
       <span class="sub">${esc(c.s)} &middot; #${esc(c.cn)} &middot; ${esc(c.r)}${c.p ? ' &middot; $' + c.p.toFixed(2) : ''}</span>
       ${spot ? `<span class="bspot">\u2605 Binder p.${spot.pg} #${spot.pk}</span>` : ''}
     </figcaption>`}`;
+  // computer: hovering a card shows it large next to the pointer
+  if (canHover && src) {
+    const fr = fig.querySelector('.frame');
+    fr.onmouseenter = e => showHover(c, e);
+    fr.onmousemove = moveHover;
+    fr.onmouseleave = hideHover;
+  }
   if (onClick) {
-    fig.onclick = onClick;
+    fig.onclick = e => { hideHover(); onClick(e); };
     fig.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } };
   }
   return fig;
@@ -2782,7 +2789,7 @@ function changeQty(name, delta) {
 /* ---- card preview while hovering the deck list ---- */
 function showHover(c, e) {
   if (!canHover) return;            // phones: a tap opens or removes the card instead
-  const src = c && (c.i || c.th);
+  const src = c && hiRes(c.i || c.th);
   const img = el('hoverCard');
   if (!src) { img.hidden = true; return; }
   img.src = src; img.hidden = false; moveHover(e);
@@ -2790,9 +2797,10 @@ function showHover(c, e) {
 function moveHover(e) {
   const img = el('hoverCard');
   if (img.hidden) return;
-  const w = 250, h = w * 680 / 488;
-  let x = e.clientX - w - 24;                       // to the left of the pointer (the list sits on the right)
-  if (x < 8) x = e.clientX + 24;
+  const w = 300, h = w * 680 / 488;
+  let x = e.clientX + 28;                            // to the right of the pointer, or the left when there's no room
+  if (x + w > window.innerWidth - 8) x = e.clientX - w - 28;
+  if (x < 8) x = 8;
   let y = Math.min(Math.max(8, e.clientY - h / 2), window.innerHeight - h - 8);
   img.style.left = x + 'px'; img.style.top = y + 'px';
 }
@@ -3591,7 +3599,8 @@ function bkPocket(idx) {
   const c = BINDER.cards[idx];
   d.className = 'bk-pocket' + (c.r === 'Mythic' ? ' mythic' : '') + (c.fo ? ' foil' : '');
   d.title = c.n;
-  d.onclick = () => openDetail(c);
+  d.onclick = () => { hideHover(); openDetail(c); };
+  if (canHover && c.i) { d.onmouseenter = e => showHover(c, e); d.onmousemove = moveHover; d.onmouseleave = hideHover; }
   const fallback = () => {
     const f = document.createElement('div');
     f.className = 'bk-fb'; f.style.background = BK_FILL[c.c] || '#ccc';
