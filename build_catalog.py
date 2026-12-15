@@ -628,7 +628,7 @@ def enrich_decks(decks, by_key, by_name, by_name_all):
                 j["section"] = entry.get("section", "")
                 if entry.get("pulled"):
                     j["pulled"] = entry["pulled"]
-                if not entry.get("set"):
+                if not entry.get("set") or str(entry.get("set")).strip().upper() == "BASIC":
                     j["noset"] = 1
                 j["notes"] = entry.get("notes", "")
                 enriched.append(j)
