@@ -1477,6 +1477,8 @@ PAGE = r"""<!DOCTYPE html>
   .up { color: var(--green); } .down { color: var(--red); }
 
   /* ---- want list / what's new / card location ---- */
+  .w-grid .meta { display: flex; flex-direction: column; gap: .1rem; }
+  .w-line { font-size: .95rem; } .w-line .up { color: var(--green); } .w-line .down { color: var(--red); }
   .w-row { display: grid; grid-template-columns: 64px 1fr auto; gap: .8rem; align-items: center; padding: .6rem 0;
            border-bottom: 1px solid var(--ink-line); cursor: pointer; }
   .w-row img, .w-row .pr-ph { width: 64px; aspect-ratio: 488 / 680; border-radius: 4.75% / 3.5%; object-fit: cover; display: block; background: var(--ink-raised); }
@@ -4008,25 +4010,47 @@ async function initWants() {
     + (hits ? ` &middot; <b class="up">${hits} at or below your target price</b>` : '')
     + `. When a card drops to your target, GitHub sends you a notification.`;
   body.innerHTML = '';
-  const list = [...WANTS].sort((a, b) => ((b.tg != null && b.p != null && b.p <= b.tg) - (a.tg != null && a.p != null && a.p <= a.tg)) || a.n.localeCompare(b.n));
-  list.forEach(w => {
+  // price history for each wanted printing
+  const info = WANTS.map((w, idx) => {
     const k = pos.get(w.key + (w.fo ? ' foil' : ''));
     const series = H && k != null ? H.p.map(row => (row && k < row.length && row[k] != null) ? row[k] / 100 : null).slice(-60) : [];
-    const first = series.find(v => v != null), d = (w.p != null && first != null) ? w.p - first : 0;
+    const pts = series.filter(v => v != null);
+    // change over about the last week (or since tracking started, if that's shorter)
+    const ref = pts.length > 1 ? pts[Math.max(0, pts.length - 8)] : null;
+    const pct = (ref && w.p != null) ? (w.p - ref) / ref * 100 : null;
     const hit = w.tg != null && w.p != null && w.p <= w.tg;
-    const row = document.createElement('div');
-    row.className = 'w-row';
-    row.innerHTML = `${w.th || w.i ? `<img loading="lazy" alt="" src="${esc(w.th || w.i)}">` : '<span class="pr-ph"></span>'}
-      <div><div class="pr-nm">${esc(w.n)}${w.fo ? ' <span class="pr-sub">(foil)</span>' : ''}</div>
-        <div class="pr-sub">${esc(w.s)} ${esc(w.cn)}${w.nt ? ' &middot; ' + esc(w.nt) : ''}${w.ad ? ' &middot; wanted since ' + esc(w.ad) : ''}</div>
-        ${hit ? '<span class="w-hit">At your price \u2014 buy!</span>' : ''}</div>
-      <div class="pr-num">${w.p != null ? money(w.p) : 'no price'}
-        <small>${w.tg != null ? 'target ' + money(w.tg) : 'no target set'}</small>
-        ${series.filter(v => v != null).length > 1 ? `<small class="${d > 0 ? 'down' : (d < 0 ? 'up' : '')}">${signed(d)} since ${H.dates[Math.max(0, H.dates.length - series.length)]}</small>
-          <span class="pr-spark ${d > 0 ? 'down' : 'up'}">${sparkSvg(series, 90, 22)}</span>` : ''}</div>`;
-    row.onclick = () => openDetail(Object.assign({ q: 0 }, w));
-    body.append(row);
+    return { w, idx, series, pct, hit };
   });
+  const tile = x => {
+    const w = x.w;
+    const c = Object.assign({ q: 0, r: '' }, w);
+    const f = cardFigure(c, { qtyBadge: false, onClick: () => openDetail(Object.assign({ q: 0 }, w)) });
+    f.classList.add('w-card');
+    if (w.fo) f.classList.add('foil-art');
+    const meta = f.querySelector('.meta');
+    if (meta) meta.innerHTML = `<span class="w-line"><b>${w.p != null ? money(w.p) : 'no price'}</b>`
+      + (x.pct != null && Math.abs(x.pct) >= 0.5 ? ` <span class="${x.pct < 0 ? 'up' : 'down'}">${x.pct < 0 ? '▼' : '▲'} ${Math.abs(x.pct).toFixed(0)}%</span>` : '')
+      + `</span><span class="sub">${w.tg != null ? 'target ' + money(w.tg) : 'no target'} &middot; ${esc(w.s)} #${esc(w.cn)}${w.fo ? ' &middot; foil' : ''}</span>`;
+    if (x.hit) { const b = document.createElement('span'); b.className = 'pend-tag in'; b.textContent = 'AT YOUR PRICE'; f.querySelector('.fwrap').append(b); }
+    f.title = `${w.n}${w.nt ? ' — ' + w.nt : ''}${w.ad ? ' · wanted since ' + w.ad : ''}`;
+    return f;
+  };
+  const section = (title, note, items, empty) => {
+    const h = document.createElement('h3'); h.className = 'section-title'; h.textContent = title;
+    body.append(h);
+    if (note) { const p = document.createElement('p'); p.className = 'pr-sub'; p.textContent = note; body.append(p); }
+    if (!items.length) { const e = document.createElement('p'); e.className = 'pr-sub'; e.textContent = empty; body.append(e); return; }
+    const g = document.createElement('div'); g.className = 'grid w-grid';
+    items.forEach(x => g.append(tile(x)));
+    body.append(g);
+  };
+  const drops = info.filter(x => x.pct != null && x.pct < -0.5).sort((a, b) => a.pct - b.pct).slice(0, 5);
+  section('Biggest price drops', 'Over about the last week', drops,
+    'No drops yet — prices are checked every day, so this fills in as they move.');
+  const recent = [...info].sort((a, b) => (b.w.ad || '').localeCompare(a.w.ad || '') || b.idx - a.idx).slice(0, 5);
+  section('Recently added', '', recent, '');
+  const all = [...info].sort((a, b) => (b.hit - a.hit) || a.w.n.localeCompare(b.w.n));
+  section(`All wanted cards (${all.length})`, '', all, '');
 }
 
 /* ============================== what's new ============================== */
