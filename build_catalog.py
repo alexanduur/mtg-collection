@@ -1456,6 +1456,10 @@ PAGE = r"""<!DOCTYPE html>
   @media (max-width: 640px) { .pp-filters select { flex: 1 1 42%; min-width: 0; } #ppSearch, .pp-filters { margin-left: 1rem; margin-right: 1rem; } #ppSearch { width: calc(100% - 2rem); } }
   .sheet-acts { margin: 0 0 .8rem; }
   .card.pend-out .frame { opacity: .35; }
+  .card.pick-used { cursor: default; }
+  .card.pick-used .frame { opacity: .3; filter: grayscale(1); }
+  .card.pick-used .reason { opacity: .5; }
+  .pend-tag.used { background: var(--grey); }
   .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
   .pend-tag.out { background: var(--red); } .pend-tag.in { background: var(--green); }
   .pend-panel { border: 1px solid var(--gold); border-radius: 6px; padding: .8rem 1rem; margin: .8rem 0 1.2rem; background: rgba(23,29,36,.85); }
@@ -2343,13 +2347,14 @@ function openCardPicker(deck, replacing) {
   const dlgP = el('prints'), grid = el('ppGrid');
   el('ppTitle').textContent = replacing ? `Replace ${replacing.n}` : `Add a card to ${deck.sheet}`;
   const ci = deckCommanderCI(deck);
-  const inDeck = new Set(deck.main.map(c => frontLc(c.n)));
+  const ed0 = editsFor(deck);
+  const inDeck = new Set(deck.main.filter(c => !ed0.out[c.n]).map(c => frontLc(c.n)).concat(ed0.add.map(a => frontLc(a.n))));
   el('ppNote').innerHTML = `Cards you own${ci !== null ? ` in the commander\u2019s colours (${esc(ci || 'colorless')})` : ''}. Search, then tap one.`;
   const done = el('ppDone'); done.style.display = 'none';
   let q = el('ppSearch');
   if (!q) { q = document.createElement('input'); q.type = 'search'; q.id = 'ppSearch'; q.placeholder = 'Search your cards, e.g. o:equip t:cat'; q.autocomplete = 'off'; el('ppNote').after(q); }
   q.style.display = ''; q.value = '';
-  const pool = BCARDS.filter(c => !inDeck.has(frontLc(c.n)) && (ci === null ? true : (c.cmd && [...String(c.ci || '')].every(x => ci.includes(x)))));
+  const pool = BCARDS.filter(c => ci === null ? true : (c.cmd && [...String(c.ci || '')].every(x => ci.includes(x))));
   // filters: colour, type, mana value, rarity, sort
   let fb = el('ppFilters');
   if (!fb) {
@@ -2385,8 +2390,13 @@ function openCardPicker(deck, replacing) {
     grid.innerHTML = '';
     if (!list.length) { grid.innerHTML = '<div class="empty-deck">No matching cards.</div>'; return; }
     list.forEach(c => {
-      const f = cardFigure(c, { qtyBadge: false, small: true, onClick: () => pickPrinting(deck, replacing, c) });
+      const already = inDeck.has(frontLc(c.n));
+      const f = cardFigure(c, { qtyBadge: false, small: true, onClick: already ? null : () => pickPrinting(deck, replacing, c) });
       const cap = document.createElement('div'); cap.className = 'reason'; cap.textContent = c.n; f.append(cap);
+      if (already) {
+        f.classList.add('pick-used'); f.title = `${c.n} is already in this deck`;
+        const b = document.createElement('span'); b.className = 'pend-tag used'; b.textContent = 'IN DECK'; f.querySelector('.fwrap').append(b);
+      }
       grid.append(f);
     });
   };
@@ -2856,6 +2866,9 @@ function showHover(c, e) {
   const src = c && hiRes(c.i || c.th);
   const img = el('hoverCard');
   if (!src) { img.hidden = true; return; }
+  // an open pop-up sits on top of the page, so the preview has to live inside it to show above it
+  const host = document.querySelector('dialog[open]') || document.body;
+  if (img.parentNode !== host) host.append(img);
   img.src = src; img.hidden = false; moveHover(e);
 }
 function moveHover(e) {
