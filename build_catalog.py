@@ -2747,7 +2747,14 @@ function pickPrinting(deck, replacing, c, opts) {
       b.title = 'This printing is in your built ' + used.map(u => u.label).join(' and ') + ' deck';
       f.querySelector('.fwrap').append(b);
       const sub = document.createElement('div'); sub.className = 'reason built-note';
-      sub.textContent = 'In ' + used.map(u => u.label + (u.q > 1 ? ` (${u.q})` : '')).join(' & ');
+      // own copies vs one shared copy, and how many of this printing are still free
+      const own = CARDS.filter(x => frontLc(x.n) === frontLc(c.n) && rowPrints(x).some(([a, b]) => a === String(p.s).toUpperCase() && b === String(p.cn)))
+                       .reduce((t, x) => t + x.q, 0);
+      const inUse = used.reduce((t, u) => t + u.q, 0);
+      const names = used.map(u => u.label + (u.q > 1 ? ` (${u.q})` : '')).join(' & ');
+      sub.textContent = inUse > own
+        ? `Shared by ${names} (you have ${own})`
+        : `In ${names}${used.length > 1 ? ' \u2014 each has its own' : ''}${own > inUse ? ` \u00b7 ${own - inUse} more of this printing` : ''}`;
       f.append(sub);
     }
     grid.append(f);
