@@ -1222,6 +1222,19 @@ PAGE = r"""<!DOCTYPE html>
 
   /* ---- deck viewer ---- */
   .deck-head { margin-bottom: 1.4rem; }
+  .deck-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2rem; align-items: start; }
+  .deck-top.no-cmdr { grid-template-columns: minmax(0, 1fr); }
+  .deck-cmdr { display: flex; gap: 1rem; }
+  .deck-cmdr:empty { display: none; }
+  .deck-cmdr figure { width: 250px; margin: 0; }
+  .deck-cmdr .lbl { display: block; text-align: center; color: var(--gold); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; margin-bottom: .4rem; }
+  .deck-cmdr .frame { box-shadow: 0 0 0 2px var(--gold), 0 8px 30px rgba(0,0,0,.6), 0 0 26px rgba(220,194,113,.35); }
+  .deck-cmdr .meta { text-align: center; }
+  @media (max-width: 860px) {
+    .deck-top { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+    .deck-cmdr { order: -1; justify-content: center; }
+    .deck-cmdr figure { width: min(46vw, 200px); }
+  }
   .deck-head h2 { margin: 0 0 .3rem; font-size: 1.5rem; font-weight: 400; }
   .deck-head p { margin: 0; color: var(--text-dim); font-size: .9rem; max-width: 68ch; }
   .deck-info { margin-top: .7rem; font-size: .85rem; color: var(--text-dim); }
@@ -1643,10 +1656,13 @@ PAGE = r"""<!DOCTYPE html>
   </section>
 
   <section id="view-decks" hidden>
-    <div class="deck-head">
-      <h2 id="deckName"></h2>
-      <p id="deckBlurb"></p>
-      <div class="deck-info" id="deckInfo"></div>
+    <div class="deck-head deck-top" id="deckTop">
+      <div class="deck-text">
+        <h2 id="deckName"></h2>
+        <p id="deckBlurb"></p>
+        <div class="deck-info" id="deckInfo"></div>
+      </div>
+      <div class="deck-cmdr" id="deckCmdr"></div>
     </div>
     <div id="deckBody"></div>
   </section>
@@ -2194,8 +2210,21 @@ function renderDeck(deck) {
   const body = el('deckBody');
   body.innerHTML = '';
 
+  // commander(s) up top, next to the deck's description, instead of in the card sections
+  const cmdNames = String((deck.info || {})['Commander(s)'] || '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const isCmdr = c => cmdNames.includes(String(c.n).toLowerCase()) || cmdNames.includes(frontLc(c.n));
+  const cbox = el('deckCmdr'); cbox.innerHTML = '';
+  deck.main.filter(isCmdr).forEach(c => {
+    const f = cardFigure(c, { qtyBadge: false, onClick: () => openDetail(c), binderSpotMark: true });
+    const lbl = document.createElement('span'); lbl.className = 'lbl'; lbl.textContent = 'Commander';
+    f.prepend(lbl);
+    f.querySelector('.nm-top') && f.querySelector('.nm-top').remove();
+    cbox.append(f);
+  });
+  el('deckTop').classList.toggle('no-cmdr', !cbox.children.length);
+
   const bySection = new Map();
-  deck.main.forEach(c => {
+  deck.main.filter(c => !isCmdr(c)).forEach(c => {
     const key = c.section || 'Other';
     if (!bySection.has(key)) bySection.set(key, []);
     bySection.get(key).push(c);
