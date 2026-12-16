@@ -1572,6 +1572,9 @@ PAGE = r"""<!DOCTYPE html>
   .n-entry { border-bottom: 1px solid var(--ink-line); padding: 1rem 0; }
   .n-entry h3 { margin: 0 0 .15rem; font-size: 1rem; font-weight: 400; }
   .n-entry .pr-sub { margin-bottom: .6rem; }
+  .n-list { margin: .1rem 0 0; padding-left: 1.1rem; }
+  .n-list li { margin: .2rem 0; line-height: 1.35; }
+  .n-time { margin-left: .5rem; font-size: .75rem; opacity: .6; }
   .n-plus { position: absolute; top: .3rem; left: .3rem; z-index: 2; background: var(--green); color: #101418; border-radius: 999px;
             padding: 0 .4rem; font: 700 .7rem/1.5 system-ui, sans-serif; }
   .n-minus { color: var(--red); font-size: .85rem; margin-top: .5rem; }
@@ -4428,7 +4431,34 @@ async function initNews() {
   if (!ch.entries.length) { if (!PENDING.length) body.innerHTML = '<div class="empty"><b>No changes yet.</b>Each time Claude updates the collection, the change shows up here.</div>'; return; }
   el('nBlurb').textContent = (PENDING.length ? 'New cards waiting for your check are at the top. ' : '') + 'Every change to the collection, newest first. Cards that were added show their picture; tap one for details.';
   const byName = new Map(BCARDS.map(c => [c.n, c]));
-  ch.entries.forEach(e => {
+  // back-to-back edits to the same deck (or other "Name: ..." changes) on the same day with no
+  // card count changes are shown as one entry: the name once, the changes listed under it
+  const dayOf = d => new Date(d).toDateString();
+  const prefixOf = e => {
+    if (e.baseline || (e.added || []).length || (e.removed || []).length) return null;
+    const m = String(e.msg || '').match(/^([^:]{2,60}?)\s*:\s*(.+)$/);
+    return m ? { head: m[1].trim(), rest: m[2].trim() } : null;
+  };
+  const groups = [], byHead = new Map();
+  ch.entries.forEach(e => {        // newest first: a group sits where its newest change is
+    const p = prefixOf(e);
+    if (!p) { groups.push({ single: e }); return; }
+    const k = p.head.toLowerCase() + '|' + dayOf(e.date);
+    if (byHead.has(k)) { byHead.get(k).items.push({ e, rest: p.rest }); return; }
+    const gp = { head: p.head, items: [{ e, rest: p.rest }] };
+    byHead.set(k, gp); groups.push(gp);
+  });
+  groups.forEach(gp => {
+    if (gp.single || gp.items.length === 1) return;
+    const box = document.createElement('div'); box.className = 'n-entry';
+    const when = new Date(gp.items[0].e.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    box.innerHTML = `<h3>${esc(gp.head)}</h3><div class="pr-sub">${esc(when)} &middot; ${gp.items.length} changes &middot; no quantity changes</div>
+      <ul class="n-list">${gp.items.map(x => `<li>${esc(x.rest.charAt(0).toUpperCase() + x.rest.slice(1))}<span class="n-time">${esc(new Date(x.e.date).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }))}</span></li>`).join('')}</ul>`;
+    gp.box = box;
+  });
+  groups.forEach(gp => {
+    if (gp.box) { body.append(gp.box); return; }
+    const e = gp.single || gp.items[0].e;
     const box = document.createElement('div'); box.className = 'n-entry';
     const when = new Date(e.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
     const nAdd = (e.added || []).reduce((s, a) => s + a[3], 0), nRem = (e.removed || []).reduce((s, a) => s + a[1], 0);
