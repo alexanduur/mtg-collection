@@ -460,6 +460,7 @@ def physical_sections(rec):
 
 def build_collection_records(collection, by_key, by_name, by_name_all):
     records, unmatched = [], []
+    foils = foil_printings(collection)
     for rec in collection:
         card = resolve(rec.get("Card"), rec.get("Set"), rec.get("Collector #"),
                        by_key, by_name, by_name_all)
@@ -487,6 +488,11 @@ def build_collection_records(collection, by_key, by_name, by_name_all):
             j["pr"] = [[ss[i] if i < len(ss) else (ss[0] if ss else ""), n] for i, n in enumerate(ns)]
         if not j["m"]:
             j["m"] = str(rec.get("Mana") or "")
+        fo = sum(foils.get((x.upper(), normalise_num(n)), 0) or 0
+                 for x in (split_multi(rec.get("Set")) or [""])
+                 for n in (str(rec.get("Collector #") or "").split(",")) if n.strip())
+        if fo:
+            j["fo"] = min(fo, qty)
         records.append(j)
 
     # printing keys ("fra 277") so a search for one printing also finds the other printings of that card
@@ -2039,6 +2045,12 @@ function cardFigure(c, { qtyBadge = true, onClick, small = false, binderMark = f
       <span class="sub">${esc(c.s)} &middot; #${esc(c.cn)} &middot; ${esc(c.r)}${c.p ? ' &middot; $' + c.p.toFixed(2) : ''}</span>
       ${spot ? `<span class="bspot">\u2605 Binder p.${spot.pg} #${spot.pk}</span>` : ''}
     </figcaption>`}`;
+  if (c.fo) {   // foil copies: rainbow shine and a FOIL tag, like the binder ("1 FOIL" when only some copies are)
+    fig.classList.add('foil-art');
+    const t = document.createElement('span'); t.className = 'bk-foil';
+    t.textContent = (c.q > 1 && c.fo < c.q) ? c.fo + ' FOIL' : 'FOIL';
+    fig.querySelector('.fwrap').append(t);
+  }
   // computer: hovering a card shows it large next to the pointer
   if (canHover && src) {
     const fr = fig.querySelector('.frame');
@@ -4298,11 +4310,6 @@ function pendingTile(b, i, c, st, redraw) {
   fig.classList.add('pend-card');
   if (c.changed) fig.classList.add('changed');
   if (!c.q) fig.classList.add('removed');
-  if (c.fo) {   // same rainbow shine and FOIL tag as the binder
-    fig.classList.add('foil-art');
-    const t = document.createElement('span'); t.className = 'bk-foil'; t.textContent = 'FOIL';
-    fig.querySelector('.fwrap').append(t);
-  }
   const set = patch => { st[i] = Object.assign({}, st[i] || {}, patch); pendSave(b, st); redraw(); };
   const line = document.createElement('div'); line.className = 'pc-line';
   line.innerHTML = `${esc(c.n)}<br><small>${esc(c.s)} ${esc(c.cn)} &middot; ${esc((c.rl || c.r || '').charAt(0).toUpperCase())}${c.fo ? ' &middot; foil' : ''}</small>${c.changed ? ' <span class="pc-tag">fixed</span>' : ''}${c.nt && !/^foil/i.test(c.nt) && c.s === b.cards[i].s && c.cn === b.cards[i].cn ? `<br><small class="pc-tag">${esc(c.nt)}</small>` : ''}`;
