@@ -805,6 +805,60 @@ def load_wants(wb, by_key, by_name, by_name_all):
     return out
 
 
+PENDING_SHEET = "Pending"
+PENDING_COLUMNS = ["Batch", "Color", "Mana", "Rarity", "Card", "Set", "Qty", "Legality", "Notes", "Collector #", "Type", "Added"]
+
+
+def load_pending(wb, by_key, by_name, by_name_all):
+    """Cards waiting for the owner to check them on the What's new tab before they go into
+    Collection (batches of more than 10 cards). Sheet 'Pending': one row per card, grouped by Batch.
+    Each card carries up to 16 other printings of the same name so a wrong printing can be swapped."""
+    if PENDING_SHEET not in wb.sheetnames:
+        return []
+    rows = list(wb[PENDING_SHEET].iter_rows(values_only=True))
+    if len(rows) < 2:
+        return []
+    header = [str(h).strip() if h is not None else "" for h in rows[0]]
+    ix = {h: i for i, h in enumerate(header)}
+    get = lambda r, h: r[ix[h]] if h in ix and ix[h] < len(r) else None
+    batches = {}
+    for r in rows[1:]:
+        name = str(get(r, "Card") or "").strip()
+        if not name:
+            continue
+        batch = str(get(r, "Batch") or "New cards").strip()
+        set_, num = str(get(r, "Set") or "").strip(), str(get(r, "Collector #") or "").strip()
+        card = resolve(name, set_, num, by_key, by_name, by_name_all)
+        try:
+            qty = int(get(r, "Qty") or 1)
+        except (TypeError, ValueError):
+            qty = 1
+        j = to_card_json(name, card, qty, extra_color=str(get(r, "Color") or ""),
+                         extra_rarity=str(get(r, "Rarity") or ""))
+        # keep the set / number the owner gave, even if Scryfall has no exact match
+        j["s"], j["cn"] = set_ or j["s"], num or j["cn"]
+        notes = str(get(r, "Notes") or "")
+        j["nt"] = notes
+        j["fo"] = 1 if "foil" in notes.lower() else 0
+        j["rl"] = str(get(r, "Rarity") or "")
+        alts = []
+        for p in by_name_all.get(card.get("name") or name, [])[:40]:
+            if (p["set"], p["num"]) == (j["s"], j["cn"]):
+                continue
+            alts.append([p["set"], p["num"], p.get("img_small") or "", p.get("img_normal") or "", (p.get("rarity") or "")[:1].upper()])
+            if len(alts) >= 16:
+                break
+        j["alt"] = alts
+        b = batches.setdefault(batch, {"b": batch, "ad": "", "cards": []})
+        added = get(r, "Added")
+        if added and not b["ad"]:
+            b["ad"] = added.strftime("%Y-%m-%d") if hasattr(added, "strftime") else str(added)
+        b["cards"].append(j)
+    out = list(batches.values())
+    print(f"  pending: {sum(len(b['cards']) for b in out)} card(s) in {len(out)} batch(es)")
+    return out
+
+
 def load_binder(wb, by_key, by_name, by_name_all, decks=None, collection=None):
     """Reads the 'Chocobo Binder' sheet (Section | Color | Card | Set | Collector # |
     Rarity | Qty | Price (USD ea) | ... | Slots) and lays it out as pages of nine
@@ -1484,6 +1538,29 @@ PAGE = r"""<!DOCTYPE html>
   .w-row:hover .pr-nm { color: var(--gold); }
   .w-hit { display: inline-block; margin-top: .25rem; background: var(--green); color: #101418; border-radius: 999px; padding: 0 .5rem;
            font: 700 .7rem/1.6 system-ui, sans-serif; }
+  .pend { border: 1px solid var(--gold); border-radius: 10px; padding: .9rem 1rem 1rem; margin: .6rem 0 1.4rem; }
+  .pend h3 { margin: 0 0 .2rem; font-size: 1.05rem; font-weight: 400; color: var(--gold); }
+  .pend-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .6rem 0 .2rem; }
+  .pend-group { margin: 1rem 0 .3rem; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #aaa); }
+  .pend-card .pc-line { font-size: .78rem; line-height: 1.25; margin-top: .25rem; word-break: break-word; }
+  .pend-card .pc-line small { opacity: .75; }
+  .pend-card .pc-ctl { display: flex; align-items: center; gap: .3rem; margin-top: .3rem; flex-wrap: wrap; }
+  .pend-card .pc-ctl button { min-width: 2rem; padding: .2rem .45rem; }
+  .pend-card .pc-q { min-width: 1.6rem; text-align: center; font-weight: 600; }
+  .pend-card.changed .frame { outline: 2px solid var(--gold); outline-offset: 2px; }
+  .pend-card.removed { opacity: .35; }
+  .pend-card .pc-tag { font-size: .7rem; color: var(--gold); }
+  .pend-foot { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-top: 1.1rem; }
+  #pendDlg { max-width: 560px; width: 94vw; }
+  #pendDlg .alts { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: .5rem; margin: .5rem 0 .8rem; }
+  #pendDlg .alts button { padding: 0; border: 2px solid transparent; background: none; cursor: pointer; border-radius: 6px; }
+  #pendDlg .alts button:hover, #pendDlg .alts button.sel { border-color: var(--gold); }
+  #pendDlg .alts img { width: 100%; border-radius: 5px; display: block; }
+  #pendDlg .alts span { font-size: .7rem; display: block; text-align: center; }
+  #pendDlg .look { display: flex; gap: .4rem; }
+  #pendDlg .look input { flex: 1; min-width: 0; }
+  #pendDlg .prev { display: flex; gap: .8rem; align-items: flex-start; margin-top: .7rem; min-height: 1rem; }
+  #pendDlg .prev img { width: 150px; border-radius: 7px; }
   .n-entry { border-bottom: 1px solid var(--ink-line); padding: 1rem 0; }
   .n-entry h3 { margin: 0 0 .15rem; font-size: 1rem; font-weight: 400; }
   .n-entry .pr-sub { margin-bottom: .6rem; }
@@ -1847,6 +1924,12 @@ const CARDS = __DATA__;
 const DECKS = __DECKS__;
 const BINDER = __BINDER__;
 const WANTS = __WANTS__;         // Want List sheet
+const PENDING = __PENDING__;     // Pending sheet: new cards waiting to be checked
+(() => {   // flag the What's new button while a batch waits for a check
+  const n = (PENDING || []).reduce((s, b) => s + b.cards.reduce((t, c) => t + (c.q || 0), 0), 0);
+  const btn = document.querySelector('.mode[data-mode="news"]');
+  if (n && btn) btn.textContent = `What's new (${n} to check)`;
+})();
 const BASIC_ART = __BASICS__;   // full-art foil basic land pictures for the deck builder
 const STORE_KEY = 'mtgDeckBuilder_v1';
 
@@ -4142,6 +4225,178 @@ async function initWants() {
   section(`All wanted cards (${all.length})`, '', all, '');
 }
 
+/* ---- pending batches: new cards to check before they go into the collection ---- */
+const PEND_COLORS = ['White', 'Blue', 'Black', 'Red', 'Green', 'Multicolor', 'Multicolor Hybrid', 'Colorless'];
+const PEND_RANK = { M: 0, R: 1, U: 2, C: 3 };
+const pendRank = c => { const k = String(c.rl || c.r || '').trim().charAt(0).toUpperCase(); return k in PEND_RANK ? PEND_RANK[k] : 4; };
+const pendStoreKey = b => 'pending:' + b.b;
+function pendLoad(b) { try { return JSON.parse(localStorage.getItem(pendStoreKey(b)) || '{}') || {}; } catch (e) { return {}; } }
+function pendSave(b, st) { try { localStorage.setItem(pendStoreKey(b), JSON.stringify(st)); } catch (e) {} }
+function pendSortDesc() { try { return localStorage.getItem('pending:order') !== 'az'; } catch (e) { return true; } }
+
+function renderPending(host) {
+  if (!PENDING || !PENDING.length) return;
+  PENDING.forEach(b => host.append(pendingBatch(b)));
+}
+
+function pendingBatch(b) {
+  const box = document.createElement('section'); box.className = 'pend';
+  let st = pendLoad(b);
+  let desc = pendSortDesc();
+  const cur = i => {                       // the card as it stands after the owner's fixes
+    const c = b.cards[i], o = st[i] || {};
+    return Object.assign({}, c, o.n ? { n: o.n } : {}, o.s ? { s: o.s, cn: o.cn } : {},
+      o.i !== undefined ? { i: o.i, th: o.i } : {}, o.r ? { r: o.r, rl: o.r } : {},
+      { q: o.q !== undefined ? o.q : c.q, fo: o.fo !== undefined ? o.fo : c.fo, changed: !!(o.s || o.n || (o.q !== undefined && o.q !== c.q) || (o.fo !== undefined && o.fo !== c.fo)) });
+  };
+  const draw = () => {
+    const all = b.cards.map((c, i) => ({ i, c: cur(i) }));
+    const total = all.reduce((s, x) => s + x.c.q, 0);
+    const fixed = all.filter(x => x.c.changed).length;
+    box.innerHTML = `<h3>Waiting for your check: ${esc(b.b)}</h3>
+      <div class="pr-sub">${b.ad ? esc(b.ad) + ' &middot; ' : ''}${total} card${total === 1 ? '' : 's'}${fixed ? ` &middot; ${fixed} fixed` : ''} &middot; not in your collection yet.
+      Check each picture against the card in your hand: use &minus; / + for the count, <b>Wrong card</b> to pick the right printing or card, then <b>Add to collection</b>.</div>`;
+    const tools = document.createElement('div'); tools.className = 'pend-tools';
+    const ord = document.createElement('button'); ord.className = 'btn'; ord.type = 'button';
+    ord.textContent = desc ? 'Order: Mythic → Common, Z → A' : 'Order: Mythic → Common, A → Z';
+    ord.onclick = () => { desc = !desc; try { localStorage.setItem('pending:order', desc ? 'za' : 'az'); } catch (e) {} draw(); };
+    tools.append(ord);
+    if (Object.keys(st).length) {
+      const reset = document.createElement('button'); reset.className = 'btn danger'; reset.type = 'button'; reset.textContent = 'Undo all my fixes';
+      reset.onclick = () => { if (confirm('Undo every fix in this batch?')) { st = {}; pendSave(b, st); draw(); } };
+      tools.append(reset);
+    }
+    box.append(tools);
+    PEND_COLORS.forEach(col => {
+      const list = all.filter(x => (x.c.c || 'Colorless') === col || (col === 'Colorless' && !PEND_COLORS.includes(x.c.c)));
+      if (!list.length) return;
+      list.sort((x, y) => pendRank(x.c) - pendRank(y.c) || (desc ? y.c.n.localeCompare(x.c.n) : x.c.n.localeCompare(y.c.n)));
+      const h = document.createElement('div'); h.className = 'pend-group';
+      h.textContent = `${col} · ${list.reduce((s, x) => s + x.c.q, 0)}`;
+      box.append(h);
+      const g = document.createElement('div'); g.className = 'grid small';
+      list.forEach(({ i, c }) => g.append(pendingTile(b, i, c, st, draw)));
+      box.append(g);
+    });
+    const foot = document.createElement('div'); foot.className = 'pend-foot';
+    const add = document.createElement('button'); add.className = 'btn primary'; add.type = 'button';
+    add.textContent = `Add ${total} card${total === 1 ? '' : 's'} to collection`;
+    add.disabled = !total;
+    add.onclick = () => pendingSubmit(b, all.map(x => x.c));
+    foot.append(add);
+    const note = document.createElement('span'); note.className = 'pr-sub';
+    note.textContent = 'Opens a GitHub issue with the list; saving it adds the cards and rebuilds the site in a few minutes.';
+    foot.append(note);
+    box.append(foot);
+  };
+  draw();
+  return box;
+}
+
+function pendingTile(b, i, c, st, redraw) {
+  const fig = cardFigure(c, { qtyBadge: false, small: true, onClick: () => openDetail(c) });
+  fig.classList.add('pend-card');
+  if (c.changed) fig.classList.add('changed');
+  if (!c.q) fig.classList.add('removed');
+  const set = patch => { st[i] = Object.assign({}, st[i] || {}, patch); pendSave(b, st); redraw(); };
+  const line = document.createElement('div'); line.className = 'pc-line';
+  line.innerHTML = `${esc(c.n)}<br><small>${esc(c.s)} ${esc(c.cn)} &middot; ${esc((c.rl || c.r || '').charAt(0).toUpperCase())}${c.fo ? ' &middot; foil' : ''}</small>${c.changed ? ' <span class="pc-tag">fixed</span>' : ''}${c.nt && !/^foil/i.test(c.nt) && c.s === b.cards[i].s && c.cn === b.cards[i].cn ? `<br><small class="pc-tag">${esc(c.nt)}</small>` : ''}`;
+  const ctl = document.createElement('div'); ctl.className = 'pc-ctl';
+  const btn = (label, title, fn) => { const x = document.createElement('button'); x.type = 'button'; x.className = 'btn'; x.innerHTML = label; x.title = title; x.onclick = e => { e.stopPropagation(); fn(); }; return x; };
+  const q = document.createElement('span'); q.className = 'pc-q'; q.textContent = c.q;
+  ctl.append(btn('&minus;', 'One fewer', () => set({ q: Math.max(0, c.q - 1) })), q, btn('+', 'One more', () => set({ q: c.q + 1 })));
+  ctl.append(btn('Wrong card', 'Pick the right printing or card', () => pendingFix(b, i, c, set)));
+  fig.append(line, ctl);
+  return fig;
+}
+
+function pendingFix(b, i, c, set) {
+  let d = el('pendDlg');
+  if (!d) { d = document.createElement('dialog'); d.id = 'pendDlg'; document.body.append(d); d.onclick = e => { if (e.target === d) d.close(); }; }
+  const orig = b.cards[i];
+  let pick = null;
+  d.innerHTML = `<h3 style="margin-top:0">Fix: ${esc(c.n)} <small>(${esc(c.s)} ${esc(c.cn)})</small></h3>
+    ${(orig.alt || []).length ? `<div class="pr-sub">Other printings of ${esc(orig.n)} &mdash; tap the one you have:</div><div class="alts"></div>` : ''}
+    <div class="pr-sub">Or a different card: type its set and number (e.g. <b>MIC 24</b>) or its name.</div>
+    <div class="look"><input type="text" id="pdIn" placeholder="SET number, or card name" autocomplete="off"><button class="btn" type="button" id="pdGo">Look up</button></div>
+    <div class="prev" id="pdPrev"></div>
+    <label style="display:block;margin-top:.6rem"><input type="checkbox" id="pdFoil" ${c.fo ? 'checked' : ''}> Foil</label>
+    <div class="pend-foot"><button class="btn primary" type="button" id="pdUse" disabled>Use this card</button>
+      ${st_has(b, i) ? '<button class="btn" type="button" id="pdBack">Back to what I sent</button>' : ''}
+      <button class="btn" type="button" id="pdCancel">Cancel</button></div>`;
+  const prev = d.querySelector('#pdPrev'), use = d.querySelector('#pdUse');
+  const show = p => {
+    pick = p;
+    prev.innerHTML = p.i ? `<img src="${esc(p.i)}" alt="${esc(p.n || '')}">` : '';
+    const t = document.createElement('div');
+    t.innerHTML = p.err ? `<span style="color:var(--red)">${esc(p.err)}</span>` : `<b>${esc(p.n || '')}</b><br>${esc(p.s)} ${esc(p.cn)}${p.r ? ' &middot; ' + esc(p.r) : ''}`;
+    prev.append(t);
+    use.disabled = !!p.err || !p.s;
+  };
+  const altBox = d.querySelector('.alts');
+  if (altBox) (orig.alt || []).forEach(([s, cn, th, img, r]) => {
+    const x = document.createElement('button'); x.type = 'button';
+    x.innerHTML = `${th ? `<img loading="lazy" src="${esc(th)}" alt="">` : ''}<span>${esc(s)} ${esc(cn)}</span>`;
+    x.onclick = () => { altBox.querySelectorAll('.sel').forEach(y => y.classList.remove('sel')); x.classList.add('sel'); show({ n: orig.n, s, cn, i: img || th, r }); };
+    altBox.append(x);
+  });
+  const look = async () => {
+    const raw = d.querySelector('#pdIn').value.trim();
+    if (!raw) return;
+    prev.innerHTML = '<span class="pr-sub">Looking up&hellip;</span>';
+    const m = raw.match(/^([A-Za-z0-9]{2,6})\s*#?\s*([0-9][\w★\-]*)$/);
+    const url = m ? `https://api.scryfall.com/cards/${encodeURIComponent(m[1].toLowerCase())}/${encodeURIComponent(m[2])}`
+                  : `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(raw)}`;
+    try {
+      const r = await fetch(url);
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.details || 'Not found');
+      const imgs = j.image_uris || ((j.card_faces || [])[0] || {}).image_uris || {};
+      show({ n: j.name, s: String(j.set).toUpperCase(), cn: j.collector_number, i: imgs.normal || imgs.small || '', r: (j.rarity || '').charAt(0).toUpperCase() });
+    } catch (e) {
+      if (m) show({ n: '', s: m[1].toUpperCase(), cn: m[2], i: `https://api.scryfall.com/cards/${m[1].toLowerCase()}/${encodeURIComponent(m[2])}?format=image&version=normal`, r: '' });
+      else show({ err: 'Couldn’t find that card. Try its set and number instead.' });
+    }
+  };
+  d.querySelector('#pdGo').onclick = look;
+  d.querySelector('#pdIn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); look(); } };
+  use.onclick = () => {
+    const foil = d.querySelector('#pdFoil').checked ? 1 : 0;
+    set({ n: pick.n || `${pick.s} ${pick.cn}`, s: pick.s, cn: pick.cn, i: pick.i || '', r: pick.r || '', fo: foil });
+    d.close();
+  };
+  d.querySelector('#pdFoil').onchange = e => { if (!pick) { set({ fo: e.target.checked ? 1 : 0 }); } };
+  const back = d.querySelector('#pdBack');
+  if (back) back.onclick = () => { const s = pendLoad(b); delete s[i]; pendSave(b, s); d.close(); el('nBody').querySelectorAll('.pend').forEach(x => x.remove()); renderPendingTop(); };
+  d.querySelector('#pdCancel').onclick = () => d.close();
+  d.showModal();
+}
+function st_has(b, i) { return !!pendLoad(b)[i]; }
+function renderPendingTop() {
+  const body = el('nBody');
+  const hold = document.createElement('div');
+  renderPending(hold);
+  body.prepend(...hold.childNodes);
+}
+
+function pendingSubmit(b, cards) {
+  const keep = cards.filter(c => c.q > 0);
+  const total = keep.reduce((s, c) => s + c.q, 0);
+  const title = `Add to collection: ${b.b}`;
+  const mk = short => [
+    `Batch: ${b.b}`,
+    '',
+    `${total} card${total === 1 ? '' : 's'} checked on the website. Saving this issue adds them to Collection.`,
+    '',
+    ...keep.map(c => `- add: ${c.q} ${short ? '' : c.n + ' '}[${c.s} ${c.cn}]${c.fo ? ' foil' : ''}`),
+    ...cards.filter(c => !c.q).map(c => `- skip: ${c.n} [${c.s} ${c.cn}]`),
+  ].join('\n');
+  let body = mk(false);
+  let url = `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+  if (url.length > 7800) { body = mk(true); url = `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`; }
+  window.open(url, '_blank');
+}
+
 /* ============================== what's new ============================== */
 let newsBuilt = false;
 async function initNews() {
@@ -4149,9 +4404,10 @@ async function initNews() {
   const body = el('nBody');
   body.innerHTML = '<div class="empty">Loading&hellip;</div>';
   const ch = await loadChanges();
-  if (!ch.entries.length) { body.innerHTML = '<div class="empty"><b>No changes yet.</b>Each time Claude updates the collection, the change shows up here.</div>'; return; }
-  el('nBlurb').textContent = 'Every change to the collection, newest first. Cards that were added show their picture; tap one for details.';
   body.innerHTML = '';
+  renderPending(body);
+  if (!ch.entries.length) { if (!PENDING.length) body.innerHTML = '<div class="empty"><b>No changes yet.</b>Each time Claude updates the collection, the change shows up here.</div>'; return; }
+  el('nBlurb').textContent = (PENDING.length ? 'New cards waiting for your check are at the top. ' : '') + 'Every change to the collection, newest first. Cards that were added show their picture; tap one for details.';
   const byName = new Map(BCARDS.map(c => [c.n, c]));
   ch.entries.forEach(e => {
     const box = document.createElement('div'); box.className = 'n-entry';
@@ -4585,6 +4841,8 @@ def main():
     html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
     wants = load_wants(wb, by_key, by_name, by_name_all)
     html = html.replace("__WANTS__", json.dumps(wants, separators=(",", ":")), 1)
+    pending = load_pending(wb, by_key, by_name, by_name_all)
+    html = html.replace("__PENDING__", json.dumps(pending, separators=(",", ":")), 1)
     html = html.replace("__BG__", background_layer(), 1)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(html)

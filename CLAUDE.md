@@ -14,6 +14,20 @@ https://alexanduur.github.io/mtg-collection/ . The repo is PUBLIC.
    and push to `main`. The "Build catalog" workflow rebuilds and publishes the site in a few minutes.
 4. Tell the owner what changed, the same way as before (lists, binder moves by page and slot).
 
+## New cards: more than 10 go to Pending first
+When the owner sends more than 10 new cards at once, don't write them into Collection. Put them on
+the "Pending" sheet (Batch | Color | Mana | Rarity | Card | Set | Qty | Legality | Notes | Collector # |
+Type | Added), all rows of one delivery under the same Batch name (e.g. "50-cent singles (Dec 15)"),
+using the same Color / Mana / Rarity / Legality / Type conventions as Collection. Put anything he
+should look at in Notes (e.g. "You wrote 151 - only printing is AVR 141"; "Foil" for foils).
+Commit and push; the What's new tab then shows the batch at the top, grouped by colour and ordered
+Mythic -> Common, Z -> A (he can flip to A -> Z), with each card's picture so he can check it against
+the card in hand. He fixes counts (- / +) or picks the right printing / card ("Wrong card"), then
+"Add to collection" opens an issue "Add to collection: <batch>"; the "Add pending cards from issue"
+workflow (add_pending.py) adds the cards to Collection (one row per printing, adding to an existing
+printing's count, "Other printing owned" / "Foil: SET NUM" notes), removes the batch from Pending,
+stretches the Summary formulas and rebuilds. 10 cards or fewer still go straight into Collection.
+
 ## Want List
 The "Want List" sheet (Card | Set | Collector # | Foil | Target price | Notes | Added) feeds the
 website's Want list tab. Set / number are optional (blank = cheapest paper printing is tracked);
