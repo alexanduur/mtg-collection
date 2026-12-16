@@ -4298,6 +4298,11 @@ function pendingTile(b, i, c, st, redraw) {
   fig.classList.add('pend-card');
   if (c.changed) fig.classList.add('changed');
   if (!c.q) fig.classList.add('removed');
+  if (c.fo) {   // same rainbow shine and FOIL tag as the binder
+    fig.classList.add('foil-art');
+    const t = document.createElement('span'); t.className = 'bk-foil'; t.textContent = 'FOIL';
+    fig.querySelector('.fwrap').append(t);
+  }
   const set = patch => { st[i] = Object.assign({}, st[i] || {}, patch); pendSave(b, st); redraw(); };
   const line = document.createElement('div'); line.className = 'pc-line';
   line.innerHTML = `${esc(c.n)}<br><small>${esc(c.s)} ${esc(c.cn)} &middot; ${esc((c.rl || c.r || '').charAt(0).toUpperCase())}${c.fo ? ' &middot; foil' : ''}</small>${c.changed ? ' <span class="pc-tag">fixed</span>' : ''}${c.nt && !/^foil/i.test(c.nt) && c.s === b.cards[i].s && c.cn === b.cards[i].cn ? `<br><small class="pc-tag">${esc(c.nt)}</small>` : ''}`;
