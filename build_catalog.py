@@ -1553,6 +1553,8 @@ PAGE = r"""<!DOCTYPE html>
   .pend-card .pc-ctl { display: flex; align-items: center; gap: .3rem; margin-top: .3rem; flex-wrap: wrap; }
   .pend-card .pc-ctl button { min-width: 2rem; padding: .2rem .45rem; }
   .pend-card .pc-q { min-width: 1.6rem; text-align: center; font-weight: 600; }
+  .pend-card .pc-foil { display: inline-flex; align-items: center; gap: .25rem; font-size: .8rem; cursor: pointer; padding: .15rem .3rem; }
+  .pend-card .pc-foil input { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--gold); }
   .pend-card.changed .frame { outline: 2px solid var(--gold); outline-offset: 2px; }
   .pend-card.removed { opacity: .35; }
   .pend-card .pc-tag { font-size: .7rem; color: var(--gold); }
@@ -4317,6 +4319,11 @@ function pendingTile(b, i, c, st, redraw) {
   const btn = (label, title, fn) => { const x = document.createElement('button'); x.type = 'button'; x.className = 'btn'; x.innerHTML = label; x.title = title; x.onclick = e => { e.stopPropagation(); fn(); }; return x; };
   const q = document.createElement('span'); q.className = 'pc-q'; q.textContent = c.q;
   ctl.append(btn('&minus;', 'One fewer', () => set({ q: Math.max(0, c.q - 1) })), q, btn('+', 'One more', () => set({ q: c.q + 1 })));
+  const fl = document.createElement('label'); fl.className = 'pc-foil'; fl.title = 'Tick if this copy is foil';
+  fl.innerHTML = `<input type="checkbox" ${c.fo ? 'checked' : ''}> Foil`;
+  fl.onclick = e => e.stopPropagation();
+  fl.querySelector('input').onchange = e => set({ fo: e.target.checked ? 1 : 0 });
+  ctl.append(fl);
   ctl.append(btn('Wrong card', 'Pick the right printing or card', () => pendingFix(b, i, c, set)));
   fig.append(line, ctl);
   return fig;
