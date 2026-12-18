@@ -9,6 +9,7 @@ Lines it reads (everything else in the issue is ignored):
     - built: yes | no   (yes = physically put together from owned cards; no = taken apart / list only)
     - companion: Card Name [SET NUM]   (sets the Deck Info "Companion" line; takes the card out of the 100 if it's there)
 Only decks laid out as a flat list (Qty | Card | Set | Collector # | ... | Deck Info) can be edited.
+Edits change the main deck; a sideboard (rows under a "SIDEBOARD" row in column A) is kept as it is.
 The Deck Info panel in columns K-L is left exactly where it is.
 
 Usage: python edit_deck.py "SHEET NAME" ISSUE_BODY_FILE   (prints a summary for the issue comment)
@@ -53,11 +54,15 @@ def main():
         return 1
 
     # the deck's card rows (columns A-J), in order
-    rows = []
+    # (a "SIDEBOARD" row in column A starts the sideboard: those rows are kept as they are, after the 100)
+    rows, side, in_side = [], [], False
     for r in range(2, ws.max_row + 1):
         vals = [ws.cell(r, c).value for c in range(1, CARD_COLS + 1)]
+        if str(vals[0] or "").strip().lower() == "sideboard":
+            in_side = True
+            continue
         if vals[1]:
-            rows.append(vals)
+            (side if in_side else rows).append(vals)
 
     # where a card comes from, for "Pulled from"
     binder_names = set()
@@ -173,10 +178,11 @@ def main():
         return 2
 
     # write the card rows back in place; the Deck Info panel (K-L) isn't touched
-    last = max(ws.max_row, len(rows) + 1)
+    out_rows = rows + ([["SIDEBOARD"] + [None] * (CARD_COLS - 1)] + side if side else [])
+    last = max(ws.max_row, len(out_rows) + 1)
     for i in range(last - 1):
         r = i + 2
-        vals = rows[i] if i < len(rows) else [None] * CARD_COLS
+        vals = out_rows[i] if i < len(out_rows) else [None] * CARD_COLS
         for c in range(CARD_COLS):
             ws.cell(r, c + 1).value = vals[c]
     total = sum(int(v[0] or 0) for v in rows)

@@ -581,9 +581,14 @@ def parse_simple_list_deck(ws):
             if label:
                 info[str(label)] = value
 
-    main = []
+    main, side = [], []
+    target = main
     for r in rows[1:]:
         qty, name, set_ = r[0], r[1], r[2] if len(r) > 2 else None
+        # a "SIDEBOARD" row in column A: the rows under it are swap-ins kept with the deck, outside the 100
+        if str(qty or "").strip().lower() == "sideboard":
+            target = side
+            continue
         if not (isinstance(qty, int) and name):
             continue
         if cat_col is not None and cat_col < len(r) and r[cat_col]:
@@ -594,13 +599,17 @@ def parse_simple_list_deck(ws):
             section = "Other"
         num = r[num_col] if num_col is not None and num_col < len(r) else None
         pulled = r[pulled_col] if pulled_col is not None and pulled_col < len(r) else None
-        main.append({"section": section, "qty": qty, "name": name, "set": set_, "num": num, "notes": "",
-                     "pulled": str(pulled or "")})
+        # a sideboard card's 'Pulled from' can end "· Swap for: <main-deck card>"
+        parts = [x.strip() for x in str(pulled or "").split(" \u00b7 ")]
+        swap = next((x.split(":", 1)[1].strip() for x in parts if x.lower().startswith("swap for:")), "")
+        pulled = " \u00b7 ".join(x for x in parts if x and not x.lower().startswith("swap for:"))
+        target.append({"section": section, "qty": qty, "name": name, "set": set_, "num": num,
+                       "notes": f"Swap for {swap}" if swap else "", "pulled": pulled})
 
     name = info.get("Name") or ws.title
     blurb = info.get("Strategy") or info.get("Commander text") or ""
     return [{"name": str(name), "blurb": str(blurb or ""), "sheet": ws.title,
-             "info": {k: v for k, v in info.items() if v is not None}, "main": main, "side": []}]
+             "info": {k: v for k, v in info.items() if v is not None}, "main": main, "side": side}]
 
 
 def parse_decks(wb):
@@ -707,6 +716,8 @@ def deck_index(decks):
             continue
         label = deck_label(d.get("sheet") or d.get("name"))
         for part in ("main", "side"):
+            # a sideboard copy is set aside with the deck: the binder band reads "Side: Arahbo"
+            plabel = label if part == "main" else f"Side: {label}"
             for c in d.get(part) or []:
                 # a copy taken from the boxes or from a precon doesn't empty a binder pocket
                 pf = str(c.get("pulled") or "").split(" \u00b7 ")[0].strip().lower()
@@ -720,7 +731,7 @@ def deck_index(decks):
                 except (TypeError, ValueError):
                     q = 1
                 per = idx.setdefault(key, {})
-                per[label] = per.get(label, 0) + q
+                per[plabel] = per.get(plabel, 0) + q
     return idx
 
 
@@ -2736,6 +2747,12 @@ function renderDeck(deck) {
     g.className = 'grid small';
     deck.side.forEach(c => g.appendChild(cardFigure(c, { onClick: () => openDetail(c), binderSpotMark: true })));
     body.appendChild(g);
+    const swaps = deck.side.filter(c => /^Swap for /.test(c.notes || ''));
+    if (swaps.length) {
+      const ul = document.createElement('div'); ul.className = 'pr-sub side-swaps';
+      ul.innerHTML = '<b>Swaps:</b> ' + swaps.map(c => `${esc(c.n)} in \u2192 ${esc(c.notes.replace(/^Swap for /, ''))} out`).join(' &middot; ');
+      body.appendChild(ul);
+    }
   }
 }
 let CURRENT_DECK = null;
@@ -4515,8 +4532,11 @@ function bkPocket(idx) {
   if (c.p) { const t = document.createElement('span'); t.className = 'bk-price'; t.textContent = '$' + c.p.toFixed(2); d.append(t); }
   if (c.dk && c.dk.length) {
     const t = document.createElement('div'); t.className = 'bk-decks' + (c.sh ? ' shared' : '');
-    const head = c.sh ? 'Shared \u00b7 1 copy' : (c.dk.length > 1 ? 'In decks \u00b7 copy each' : 'In deck');
-    t.innerHTML = `<small>${head}</small>${c.dk.map(esc).join(c.sh ? ' + ' : '<br>')}`;
+    // a sideboard copy ("Side: Arahbo") reads SIDE over the deck name, like IN DECK does
+    const allSide = c.dk.every(x => /^Side: /.test(x));
+    const names = allSide ? c.dk.map(x => x.replace(/^Side: /, '')) : c.dk;
+    const head = allSide ? 'Side' : (c.sh ? 'Shared \u00b7 1 copy' : (c.dk.length > 1 ? 'In decks \u00b7 copy each' : 'In deck'));
+    t.innerHTML = `<small>${head}</small>${names.map(esc).join(c.sh ? ' + ' : '<br>')}`;
     d.title = c.sh ? `${c.n} \u2014 one copy shared by ${c.dk.join(' and ')}`
                    : `${c.n} \u2014 in ${c.dk.join(', ')}${c.dk.length > 1 ? ' (a copy in each)' : ''}`;
     d.append(t);
