@@ -432,7 +432,7 @@ COLOR_ORDER = ["White", "Blue", "Black", "Red", "Green",
 # "Lands" / "Colorless", and casual-only (non-Modern) cards only under "Casual". Modern-legal TLE cards file with TLA, and SOA / SOC cards file with SOS. Every other card appears under each of its listed sets
 # that has its own section (Banishing Light, FDN + EOE, shows under both), and
 # under "Other" when none of its sets does.
-PHYS_SECTIONS = ["FRA", "HOB", "TMT", "SPM", "ECL", "TLA", "EOE", "SOS", "FDN"]
+PHYS_SECTIONS = ["TRK", "FRA", "HOB", "TMT", "SPM", "ECL", "TLA", "EOE", "SOS", "FIN", "FDN"]
 SET_ALIAS = {"TLE": "TLA", "SOA": "SOS", "SOC": "SOS"}   # SOA (Mystical Archive) and SOC (Commander) cards file with SOS
 
 
@@ -1947,6 +1947,7 @@ PAGE = r"""<!DOCTYPE html>
 const CARDS = __DATA__;
 const DECKS = __DECKS__;
 const BINDER = __BINDER__;
+const SECTION_ORDER = __SECTION_ORDER__ || ['TRK','FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FIN','FDN'];
 const WANTS = __WANTS__;         // Want List sheet
 const PENDING = __PENDING__;     // Pending sheet: new cards waiting to be checked
 (() => {   // flag the What's new button while a batch waits for a check
@@ -2140,7 +2141,7 @@ function deckKind(d) {
   const src = String((d.info || {}).Source || '').toLowerCase();
   return src.startsWith('purchased precon') ? 'precon' : (src.startsWith('built from owned') ? 'built deck' : '');
 }
-const SECTION_NAME = { Other: 'Other sets', Casual: 'Casual', Lands: 'Lands', Colorless: 'Colorless' };
+const SECTION_NAME = { Other: 'Other sets', Casual: 'Casual', Lands: 'Lands', Colorless: 'Colorless', TRK: 'Star Trek' };
 function whereIs(c) {
   const front = x => String(x || '').split(' // ')[0].trim().toLowerCase();
   const name = front(c.n), lines = [];
@@ -2264,7 +2265,7 @@ const byRarity = (a, b) => {
 };
 fillSelect(el('rarity'), [...new Set(CARDS.map(c => c.r))].filter(Boolean).sort(byRarity));
 fillSelect(el('set'),    [...new Set(CARDS.map(c => c.s))].filter(Boolean).sort());
-fillSelect(el('phys'),   ['FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FDN','Other','Casual','Lands','Colorless']);
+fillSelect(el('phys'),   [...SECTION_ORDER, 'Other', 'Casual', 'Lands', 'Colorless']);
 
 /* ---- smart search ----
    - every word must match somewhere (name, type line or rules text), in any order
@@ -2612,11 +2613,21 @@ function pullGroups(cards) {
       let rowName = ph.includes('Lands') ? 'Lands' : ph.includes('Colorless') ? 'Colorless' : ph.includes('Casual') ? 'Casual'
         : (/^multicolor/i.test((row && row.c) || '') ? 'Multicolor' : ((row && row.c) || 'Colorless'));
       if (!BOX_ROWS.includes(rowName)) rowName = 'Multicolor';
+      const rowIdx = BOX_ROWS.indexOf(rowName);
       const rar = String(c.r || (row && row.r) || '').replace(/^\u2014$/, '') || 'Common';
-      const ri = PULL_RARITY.indexOf(rar);
-      const sec = ph.filter(x => !['Lands', 'Colorless', 'Casual'].includes(x)).map(x => SECTION_NAME[x] || x).join('/');
-      where = { grp: `Box \u00b7 ${rowName} \u00b7 ${rar}`, rank: [0, BOX_ROWS.indexOf(rowName), ri < 0 ? 9 : ri, 0], tag: sec || rar,
-                sortSec: sec };
+      const ri = PULL_RARITY.indexOf(rar) < 0 ? 9 : PULL_RARITY.indexOf(rar);
+      // the set section this copy sits in: its own set's section if the card files there, else Other
+      const secs = ph.filter(x => SECTION_ORDER.includes(x) || x === 'Other');
+      const own = { TLE: 'TLA', SOA: 'SOS', SOC: 'SOS' }[prSet(c)] || prSet(c);
+      const sec = secs.includes(own) ? own : (secs.length === 1 ? secs[0] : (secs.find(x => x !== 'Other') || 'Other'));
+      const secIdx = sec === 'Other' ? 99 : SECTION_ORDER.indexOf(sec);
+      const secName = SECTION_NAME[sec] || sec;
+      if (['Lands', 'Colorless', 'Casual'].includes(rowName))
+        where = { grp: `Box \u00b7 ${rowName}`, rank: [0, rowIdx, 0, ri], tag: rar };
+      else if (rar === 'Common')       // commons live apart from the rest, newest set first
+        where = { grp: `Commons \u00b7 ${secName}`, rank: [1, secIdx, 0, rowIdx], tag: rowName === 'Multicolor' ? 'Multi' : rowName };
+      else                             // a colour row, front section (newest set) to Other at the back
+        where = { grp: `Box \u00b7 ${rowName} \u00b7 ${secName}`, rank: [0, rowIdx, secIdx, ri], tag: rar };
     }
     return { c, where };
   });
@@ -2782,7 +2793,7 @@ function renderDeck(deck) {
   body.appendChild(gb);
   if (groupMode === 'where') {
     const n = document.createElement('p'); n.className = 'pr-sub';
-    n.textContent = 'In your storage order: box rows by colour (Red, Blue, Green, White, Black, Multi, Colorless, Lands, Casual), mythics first; the tag on each card says its set section. Then the Chocobo Binder by page, then precons. Commander and companion included.';
+    n.textContent = 'In your storage order: each colour row (Red, Blue, Green, White, Black, Multi) front to back by set section, newest set first and Other last, mythics/rares/uncommons together; then Lands, Colorless and Casual; then the commons by set; then the Chocobo Binder by page and the precons. Commander and companion included.';
     body.appendChild(n);
   }
 
@@ -4957,6 +4968,13 @@ def main():
         ref = ReferenceBuilder(owned_by_printing(collection), want_json=not json_current or args.refresh)
 
     by_key, by_name, by_name_all = build_index(cache, ref)
+    # box sections in the order they sit in the box: newest set at the front, Other at the back
+    sec_rel = {}
+    for c in by_key.values():
+        st = str(c.get("set") or "").upper()
+        if st in PHYS_SECTIONS and c.get("rel"):
+            sec_rel[st] = max(sec_rel.get(st, ""), c["rel"])
+    section_order = sorted(PHYS_SECTIONS, key=lambda x: sec_rel.get(x, ""), reverse=True)
 
     if ref is not None:
         print("Reference files")
@@ -4990,6 +5008,7 @@ def main():
     html = html.replace("__DECKS__", json.dumps(decks, separators=(",", ":")))
     html = html.replace("__ASOF__", asof)
     html = html.replace("__BINDER__", json.dumps(binder, separators=(",", ":")))
+    html = html.replace("__SECTION_ORDER__", json.dumps(section_order), 1)
     html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
     wants = load_wants(wb, by_key, by_name, by_name_all)
     html = html.replace("__WANTS__", json.dumps(wants, separators=(",", ":")), 1)
