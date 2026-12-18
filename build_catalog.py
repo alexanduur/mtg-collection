@@ -2600,8 +2600,9 @@ function pullGroups(cards) {
     const row = ownedRow(c);
     let where;
     if (c.noset || /^basic lands/i.test(base)) where = { grp: 'Basic lands', rank: [9, 0, 0, 0] };
-    else if (/^shared with/i.test(c.pulled || '')) {
-      const who = String(c.pulled).replace(/^shared with\s*/i, '').replace(/\s*\(.*$/, '');
+    else if (/(^|\u00b7\s*)shared with/i.test(c.pulled || '')) {
+      // a single copy shared with other built decks: it's in one of those deck boxes, wherever it first came from
+      const who = String(c.pulled).replace(/^.*?shared with\s*/i, '').replace(/\s*\(.*$/, '');
       where = { grp: `In ${who} (shared copy)`, rank: [8, 0, 0, 0], tag: who };
     } else if (/^chocobo binder/i.test(base) || (!base && binderSpot(c.n))) {
       const sp = binderSpot(c.n);
