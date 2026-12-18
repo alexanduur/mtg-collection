@@ -16,6 +16,7 @@ on:
       - catalog_background.jpg
       - changes.py
       - want_alerts.py
+      - proposals.json
       - add_wants.py
       - .github/workflows/build.yml
   schedule:

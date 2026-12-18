@@ -826,6 +826,28 @@ PENDING_SHEET = "Pending"
 PENDING_COLUMNS = ["Batch", "Color", "Mana", "Rarity", "Card", "Set", "Qty", "Legality", "Notes", "Collector #", "Type", "Added"]
 
 
+def load_proposals(xlsx_path, by_key, by_name, by_name_all):
+    """proposals.json next to the workbook: suggested printing swaps shown on What's new with
+    pictures, for the owner to look over before anything changes. Empty when there's none."""
+    path = os.path.join(os.path.dirname(os.path.abspath(xlsx_path)), "proposals.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            prop = json.load(f)
+    except (OSError, ValueError):
+        return None
+    for g in prop.get("groups", []):
+        for it in g.get("items", []):
+            for o in [it.get("current")] + list(it.get("options") or []):
+                if not o:
+                    continue
+                card = resolve(it["card"], o.get("s"), o.get("cn"), by_key, by_name, by_name_all) or {}
+                o["i"] = card.get("img_normal") or ""
+                o["p"] = card.get("usd")
+    return prop
+
+
 def load_pending(wb, by_key, by_name, by_name_all):
     """Cards waiting for the owner to check them on the What's new tab before they go into
     Collection (batches of more than 10 cards). Sheet 'Pending': one row per card, grouped by Batch.
@@ -1618,6 +1640,14 @@ PAGE = r"""<!DOCTYPE html>
   .card.pick-used .frame { opacity: .3; filter: grayscale(1); }
   .card.pick-used .reason { opacity: .5; }
   .pend-tag.used { background: var(--grey); }
+  .prop { margin: 0 0 2rem; } .prop-group { margin: 1.2rem 0 .4rem; color: var(--gold); font-weight: 600; }
+  .prop-row { margin: .6rem 0 1rem; } .prop-name { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; margin-bottom: .3rem; }
+  .prop-strip { display: flex; gap: .6rem; overflow-x: auto; padding-bottom: .3rem; }
+  .prop-opt { margin: 0; flex: 0 0 9.5rem; position: relative; cursor: zoom-in; }
+  .prop-opt img { width: 100%; border-radius: 4.5%; display: block; }
+  .prop-opt.now img { outline: 2px solid var(--gold); outline-offset: 1px; }
+  .prop-opt .lbl { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; background: rgba(16,20,24,.85); color: #fff; }
+  .prop-opt figcaption { font-size: .75rem; line-height: 1.3; margin-top: .25rem; color: var(--muted, #aaa); }
   .pend-tag.loc { background: rgba(16,20,24,.82); color: #fff; top: auto; bottom: .3rem; }
   .deck-group { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .6rem 0 .2rem; }
   .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
@@ -1950,6 +1980,7 @@ const BINDER = __BINDER__;
 const SECTION_ORDER = __SECTION_ORDER__ || ['TRK','FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FIN','FDN'];
 const WANTS = __WANTS__;         // Want List sheet
 const PENDING = __PENDING__;     // Pending sheet: new cards waiting to be checked
+const PROPOSALS = __PROPOSALS__; // proposals.json: suggested swaps to look over (nothing changes until he says)
 (() => {   // flag the What's new button while a batch waits for a check
   const n = (PENDING || []).reduce((s, b) => s + b.cards.reduce((t, c) => t + (c.q || 0), 0), 0);
   const btn = document.querySelector('.mode[data-mode="news"]');
@@ -4531,6 +4562,32 @@ function pendingSubmit(b, cards) {
   window.open(url, '_blank');
 }
 
+/* ---- suggested swaps (proposals.json): pictures side by side, nothing is applied ---- */
+function renderProposals(host) {
+  if (!PROPOSALS || !(PROPOSALS.groups || []).length) return;
+  const box = document.createElement('div'); box.className = 'prop';
+  box.innerHTML = `<h3 class="section-title">${esc(PROPOSALS.title || 'Suggested changes')}</h3><p class="pr-sub">${esc(PROPOSALS.intro || '')}</p>`;
+  const fig = (o, label, now) => {
+    const f = document.createElement('figure'); f.className = 'prop-opt' + (now ? ' now' : '');
+    f.innerHTML = `<span class="lbl">${esc(label)}</span><img loading="lazy" src="${esc(o.i || '')}" alt="">`
+      + `<figcaption>${esc(o.s)} #${esc(o.cn)}<br><b>${esc(o.from || '')}</b>${o.p ? ` &middot; $${Number(o.p).toFixed(2)}` : ''}</figcaption>`;
+    if (o.i) f.onclick = () => window.open(hiRes(o.i), '_blank');
+    return f;
+  };
+  PROPOSALS.groups.forEach(g => {
+    const h = document.createElement('h4'); h.className = 'prop-group'; h.textContent = g.name; box.append(h);
+    (g.items || []).forEach(it => {
+      const row = document.createElement('div'); row.className = 'prop-row';
+      row.innerHTML = `<div class="prop-name"><b>${esc(it.card)}</b><span class="pr-sub">${esc(it.note || '')}</span></div>`;
+      const strip = document.createElement('div'); strip.className = 'prop-strip';
+      if (it.current) strip.append(fig(it.current, 'Now', true));
+      (it.options || []).forEach((o, i) => strip.append(fig(o, 'Option ' + (i + 1))));
+      row.append(strip); box.append(row);
+    });
+  });
+  host.append(box);
+}
+
 /* ============================== what's new ============================== */
 let newsBuilt = false;
 async function initNews() {
@@ -4540,6 +4597,7 @@ async function initNews() {
   const ch = await loadChanges();
   body.innerHTML = '';
   renderPending(body);
+  renderProposals(body);
   if (!ch.entries.length) { if (!PENDING.length) body.innerHTML = '<div class="empty"><b>No changes yet.</b>Each time Claude updates the collection, the change shows up here.</div>'; return; }
   el('nBlurb').textContent = (PENDING.length ? 'New cards waiting for your check are at the top. ' : '') + 'Every change to the collection, newest first. Cards that were added show their picture; tap one for details.';
   const byName = new Map(BCARDS.map(c => [c.n, c]));
@@ -5017,7 +5075,9 @@ def main():
     wants = load_wants(wb, by_key, by_name, by_name_all)
     html = html.replace("__WANTS__", json.dumps(wants, separators=(",", ":")), 1)
     pending = load_pending(wb, by_key, by_name, by_name_all)
+    proposals = load_proposals(args.xlsx, by_key, by_name, by_name_all)
     html = html.replace("__PENDING__", json.dumps(pending, separators=(",", ":")), 1)
+    html = html.replace("__PROPOSALS__", json.dumps(proposals, separators=(",", ":")), 1)
     html = html.replace("__BG__", background_layer(), 1)
     with open(args.out, "w", encoding="utf-8") as fh:
         fh.write(html)
