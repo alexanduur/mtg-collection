@@ -1618,6 +1618,8 @@ PAGE = r"""<!DOCTYPE html>
   .card.pick-used .frame { opacity: .3; filter: grayscale(1); }
   .card.pick-used .reason { opacity: .5; }
   .pend-tag.used { background: var(--grey); }
+  .pend-tag.loc { background: rgba(16,20,24,.82); color: #fff; top: auto; bottom: .3rem; }
+  .deck-group { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .6rem 0 .2rem; }
   .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
   .pend-tag.out { background: var(--red); } .pend-tag.in { background: var(--green); }
   .pend-tag.built { background: var(--gold); } .reason.built-note { color: var(--gold); font-size: .8rem; }
@@ -2577,6 +2579,60 @@ function markTaken(deck, c, f) {
   f.querySelector('.fwrap').append(b);
   f.title = `${c.n} \u2014 taken out for ${st.takers.join(' & ')}`;
 }
+/* ---- "Where it is" grouping for a deck: box (colour row -> rarity), binder (page order), precons ---- */
+let DECK_GROUP = 'type';
+try { DECK_GROUP = localStorage.getItem('deckGroup') || 'type'; } catch (e) {}
+function deckGroupMode() { return DECK_GROUP; }
+function setDeckGroupMode(v) { DECK_GROUP = v; try { localStorage.setItem('deckGroup', v); } catch (e) {} }
+const BOX_ROWS = ['Red', 'Blue', 'Green', 'White', 'Black', 'Multicolor', 'Colorless', 'Lands', 'Casual'];
+const PULL_RARITY = ['Mythic', 'Rare', 'Uncommon', 'Common', 'Special', 'Bonus'];
+function pullGroups(cards) {
+  const front = x => String(x || '').split(' // ')[0].trim().toLowerCase();
+  const prSet = x => String(x.s || '').split(',')[0].trim().toUpperCase(), prNum = x => String(x.cn || '').split(',')[0].trim();
+  // the owned row for this printing (colour and box section live there)
+  const ownedRow = c => {
+    const rows = CARDS.filter(x => front(x.n) === front(c.n));
+    return rows.find(x => rowPrints(x).some(([a, b]) => a === prSet(c) && b === prNum(c))) || rows[0] || null;
+  };
+  const items = cards.map(c => {
+    const base = String(c.pulled || '').split(' \u00b7 ')[0].replace(/\s*\(.*$/, '').replace(/\s+precon$/i, '').trim();
+    const row = ownedRow(c);
+    let where;
+    if (c.noset || /^basic lands/i.test(base)) where = { grp: 'Basic lands', rank: [9, 0, 0, 0] };
+    else if (/^shared with/i.test(c.pulled || '')) {
+      const who = String(c.pulled).replace(/^shared with\s*/i, '').replace(/\s*\(.*$/, '');
+      where = { grp: `In ${who} (shared copy)`, rank: [8, 0, 0, 0], tag: who };
+    } else if (/^chocobo binder/i.test(base) || (!base && binderSpot(c.n))) {
+      const sp = binderSpot(c.n);
+      where = { grp: 'Chocobo Binder', rank: [6, sp ? sp.pg : 999, sp ? sp.pk : 0, 0], tag: sp ? `p.${sp.pg} #${sp.pk}` : 'Binder' };
+    } else if (base && !/^(boxes|loose|box)$/i.test(base)) {
+      where = { grp: `${base} precon`, rank: [7, 0, 0, 0], tag: '' };
+    } else {
+      const ph = (row && row.ph) || ['Other'];
+      let rowName = ph.includes('Lands') ? 'Lands' : ph.includes('Colorless') ? 'Colorless' : ph.includes('Casual') ? 'Casual'
+        : (/^multicolor/i.test((row && row.c) || '') ? 'Multicolor' : ((row && row.c) || 'Colorless'));
+      if (!BOX_ROWS.includes(rowName)) rowName = 'Multicolor';
+      const rar = String(c.r || (row && row.r) || '').replace(/^\u2014$/, '') || 'Common';
+      const ri = PULL_RARITY.indexOf(rar);
+      const sec = ph.filter(x => !['Lands', 'Colorless', 'Casual'].includes(x)).map(x => SECTION_NAME[x] || x).join('/');
+      where = { grp: `Box \u00b7 ${rowName} \u00b7 ${rar}`, rank: [0, BOX_ROWS.indexOf(rowName), ri < 0 ? 9 : ri, 0], tag: sec || rar,
+                sortSec: sec };
+    }
+    return { c, where };
+  });
+  items.sort((a, b) => {
+    for (let i = 0; i < 4; i++) if (a.where.rank[i] !== b.where.rank[i]) return a.where.rank[i] - b.where.rank[i];
+    return a.where.grp.localeCompare(b.where.grp) || String(a.where.sortSec || '').localeCompare(String(b.where.sortSec || ''))
+      || String(a.c.n).localeCompare(String(b.c.n));
+  });
+  const groups = new Map(), tags = new Map();
+  items.forEach(({ c, where }) => {
+    if (!groups.has(where.grp)) groups.set(where.grp, []);
+    groups.get(where.grp).push(c);
+    if (where.tag) tags.set(c, where.tag);
+  });
+  return { groups, order: [...groups.keys()], tags };
+}
 function renderDeck(deck) {
   CURRENT_DECK = deck;
   el('deckName').textContent = deck.name;
@@ -2620,14 +2676,25 @@ function renderDeck(deck) {
   }
   el('deckTop').classList.toggle('no-cmdr', !cbox.children.length);
 
-  const bySection = new Map();
+  let bySection = new Map();
   deck.main.filter(c => !isCmdr(c) && !isComp(c)).forEach(c => {
     const key = c.section || 'Other';
     if (!bySection.has(key)) bySection.set(key, []);
     bySection.get(key).push(c);
   });
   // lands always last
-  const order = [...bySection.keys()].sort((a, b) => (/^lands?$/i.test(a) ? 1 : 0) - (/^lands?$/i.test(b) ? 1 : 0));
+  let order = [...bySection.keys()].sort((a, b) => (/^lands?$/i.test(a) ? 1 : 0) - (/^lands?$/i.test(b) ? 1 : 0));
+  // "Where it is": the same cards grouped the way you'd walk through your storage to pull them
+  const groupMode = deckGroupMode();
+  const locTag = new Map();
+  if (groupMode === 'where') {
+    const all = deck.main.filter(c => !isComp(c));
+    const comp = compName ? (deck.main.find(isComp) || null) : null;
+    if (comp) all.push(comp);
+    const g = pullGroups(all);
+    bySection = g.groups; order = g.order;
+    g.tags.forEach((v, k) => locTag.set(k, v));
+  }
 
   const editable = deckEditable(deck), ed = editsFor(deck);
   const outN = Object.values(ed.out).reduce((s, q) => s + q, 0), inN = ed.add.length + (ed.comp ? 1 : 0);
@@ -2684,6 +2751,7 @@ function renderDeck(deck) {
     ] : null;
     const f = cardFigure(c, { onClick: () => openDetail(c, { actions }), binderSpotMark: true });
     if (art) f.classList.add('foil-art');
+    if (locTag.has(c0)) { const t = document.createElement('span'); t.className = 'pend-tag loc'; t.textContent = locTag.get(c0); f.querySelector('.fwrap').append(t); }
     markTaken(deck, c, f);
     if (out) { f.classList.add('pend-out'); const b = document.createElement('span'); b.className = 'pend-tag out'; b.textContent = 'OUT'; f.querySelector('.fwrap').append(b); }
     return f;
@@ -2701,6 +2769,21 @@ function renderDeck(deck) {
       g.append(f);
     });
     body.appendChild(g);
+  }
+
+  // group by card type (default) or by where each card is, for pulling a deck together
+  const gb = document.createElement('div'); gb.className = 'deck-group';
+  gb.innerHTML = '<span class="pr-sub">Group by</span>';
+  [['type', 'Card type'], ['where', 'Where it is (to pull cards)']].forEach(([v, lbl]) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn' + (groupMode === v ? ' primary' : '');
+    b.textContent = lbl; b.onclick = () => { setDeckGroupMode(v); renderDeck(deck); };
+    gb.append(b);
+  });
+  body.appendChild(gb);
+  if (groupMode === 'where') {
+    const n = document.createElement('p'); n.className = 'pr-sub';
+    n.textContent = 'In your storage order: box rows by colour (Red, Blue, Green, White, Black, Multi, Colorless, Lands, Casual), mythics first; the tag on each card says its set section. Then the Chocobo Binder by page, then precons. Commander and companion included.';
+    body.appendChild(n);
   }
 
   // search inside this deck (same search words as the collection: name, text, t:cat, o:vibranium ...)
