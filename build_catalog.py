@@ -4973,7 +4973,10 @@ def main():
     for c in by_key.values():
         st = str(c.get("set") or "").upper()
         if st in PHYS_SECTIONS and c.get("rel"):
-            sec_rel[st] = max(sec_rel.get(st, ""), c["rel"])
+            # the set's own release date: the date most of its cards carry (late bonus printings come later)
+            sec_rel.setdefault(st, {})
+            sec_rel[st][c["rel"]] = sec_rel[st].get(c["rel"], 0) + 1
+    sec_rel = {k: max(v.items(), key=lambda kv: kv[1])[0] for k, v in sec_rel.items()}
     section_order = sorted(PHYS_SECTIONS, key=lambda x: sec_rel.get(x, ""), reverse=True)
 
     if ref is not None:
