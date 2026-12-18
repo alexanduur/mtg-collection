@@ -2689,7 +2689,7 @@ function renderDeck(deck) {
   const locTag = new Map();
   if (groupMode === 'where') {
     const all = deck.main.filter(c => !isComp(c));
-    const comp = compName ? (deck.main.find(isComp) || null) : null;
+    const comp = compName ? (deck.main.find(isComp) || CARDS.find(isComp) || null) : null;
     if (comp) all.push(comp);
     const g = pullGroups(all);
     bySection = g.groups; order = g.order;
