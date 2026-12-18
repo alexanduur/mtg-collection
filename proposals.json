@@ -1,43 +1,219 @@
 {
-  "title": "Arahbo: fewer precons to open (not applied yet)",
-  "deck": "Arahbo Commander",
-  "intro": "Pulling Arahbo's precon cards as it stands means opening 10 precons (Tramplesaurus Rex is done). With the swaps below you open 7: Wakanda Forever, Multiverse Reforged, Landing Party, Dance of the Elements, Scrappy Survivors, Counter Blitz and Prismari Artistry. Scions & Spellcraft, Witherbloom Pestilence and Federation Fleet stay closed. Every option is a free copy no other built deck uses. Tell Claude which art you want for each card.",
-  "groups": [
-    {"name": "Lets you skip a precon", "items": [
-      {"card": "Command Tower", "note": "Skips Scions & Spellcraft (with Evolving Wilds)",
-       "current": {"s": "FIC", "cn": "382", "from": "Scions & Spellcraft"},
-       "options": [{"s": "MSC", "cn": "236", "from": "Wakanda Forever"}, {"s": "FRC", "cn": "22", "from": "Multiverse Reforged"},
-                   {"s": "TRC", "cn": "521", "from": "Landing Party"}, {"s": "ECC", "cn": "59", "from": "Dance of the Elements"},
-                   {"s": "PIP", "cn": "259", "from": "Scrappy Survivors"}, {"s": "SOC", "cn": "129", "from": "Prismari Artistry"}]},
-      {"card": "Evolving Wilds", "note": "Skips Scions & Spellcraft (with Command Tower)",
-       "current": {"s": "FIC", "cn": "389", "from": "Scions & Spellcraft"},
-       "options": [{"s": "FIC", "cn": "389", "from": "Counter Blitz (same art as now)"}, {"s": "MSC", "cn": "240", "from": "Wakanda Forever"},
-                   {"s": "TRC", "cn": "527", "from": "Landing Party"}, {"s": "PIP", "cn": "263", "from": "Scrappy Survivors"}]},
-      {"card": "Cultivate", "note": "Skips Witherbloom Pestilence",
-       "current": {"s": "SOC", "cn": "265", "from": "Witherbloom Pestilence"},
-       "options": [{"s": "ECC", "cn": "103", "from": "Dance of the Elements"}]},
-      {"card": "Fabled Passage", "note": "Skips Federation Fleet",
-       "current": {"s": "TRC", "cn": "529", "from": "Federation Fleet"},
-       "options": [{"s": "TRC", "cn": "529", "from": "Landing Party (same art as now)"}, {"s": "FRC", "cn": "71", "from": "Multiverse Reforged"},
-                   {"s": "SOC", "cn": "130", "from": "Prismari Artistry"}]}
-    ]},
-    {"name": "Art choice only (these come from precons you open anyway)", "items": [
-      {"card": "Arcane Signet", "note": "Now from Wakanda Forever",
-       "current": {"s": "MSC", "cn": "194", "from": "Wakanda Forever"},
-       "options": [{"s": "FRC", "cn": "20", "from": "Multiverse Reforged"}, {"s": "TRC", "cn": "485", "from": "Landing Party"},
-                   {"s": "ECC", "cn": "55", "from": "Dance of the Elements"}, {"s": "PIP", "cn": "224", "from": "Scrappy Survivors"},
-                   {"s": "SOC", "cn": "127", "from": "Prismari Artistry"}]},
-      {"card": "Path of Ancestry", "note": "Now from Multiverse Reforged",
-       "current": {"s": "FRC", "cn": "77", "from": "Multiverse Reforged"},
-       "options": [{"s": "MSC", "cn": "254", "from": "Wakanda Forever"}, {"s": "TRC", "cn": "545", "from": "Landing Party"},
-                   {"s": "ECC", "cn": "158", "from": "Dance of the Elements"}, {"s": "PIP", "cn": "279", "from": "Scrappy Survivors"},
-                   {"s": "SOC", "cn": "393", "from": "Prismari Artistry"}]},
-      {"card": "Path to Exile", "note": "Now from Landing Party",
-       "current": {"s": "TRC", "cn": "425", "from": "Landing Party"},
-       "options": [{"s": "FRC", "cn": "30", "from": "Multiverse Reforged"}, {"s": "PIP", "cn": "169", "from": "Scrappy Survivors"}]},
-      {"card": "Canopy Vista", "note": "Now from Landing Party",
-       "current": {"s": "TRC", "cn": "515", "from": "Landing Party"},
-       "options": [{"s": "PIP", "cn": "255", "from": "Scrappy Survivors"}]}
-    ]}
-  ]
+ "title": "Arahbo: art options (the fewest-precons picks are already in)",
+ "deck": "Arahbo Commander",
+ "intro": "Arahbo now uses the picks that open the fewest precons: 7 (Wakanda Forever, Multiverse Reforged, Landing Party, Dance of the Elements, Scrappy Survivors, Counter Blitz, Prismari Artistry). 'Now' is what's in the deck. Every option below comes from one of those same 7 precons, so any of them keeps it at 7. Tell Claude if you want a different art.",
+ "groups": [
+  {
+   "name": "Changed to open fewer precons",
+   "items": [
+    {
+     "card": "Command Tower",
+     "note": "Was FIC 382 from Scions & Spellcraft",
+     "current": {
+      "s": "MSC",
+      "cn": "236",
+      "from": "Wakanda Forever"
+     },
+     "options": [
+      {
+       "s": "FRC",
+       "cn": "22",
+       "from": "Multiverse Reforged"
+      },
+      {
+       "s": "TRC",
+       "cn": "521",
+       "from": "Landing Party"
+      },
+      {
+       "s": "ECC",
+       "cn": "59",
+       "from": "Dance of the Elements"
+      },
+      {
+       "s": "PIP",
+       "cn": "259",
+       "from": "Scrappy Survivors"
+      },
+      {
+       "s": "SOC",
+       "cn": "129",
+       "from": "Prismari Artistry"
+      }
+     ]
+    },
+    {
+     "card": "Evolving Wilds",
+     "note": "Was FIC 389 from Scions & Spellcraft",
+     "current": {
+      "s": "MSC",
+      "cn": "240",
+      "from": "Wakanda Forever"
+     },
+     "options": [
+      {
+       "s": "FIC",
+       "cn": "389",
+       "from": "Counter Blitz"
+      },
+      {
+       "s": "TRC",
+       "cn": "527",
+       "from": "Landing Party"
+      },
+      {
+       "s": "PIP",
+       "cn": "263",
+       "from": "Scrappy Survivors"
+      }
+     ]
+    },
+    {
+     "card": "Cultivate",
+     "note": "Was SOC 265 from Witherbloom Pestilence",
+     "current": {
+      "s": "ECC",
+      "cn": "103",
+      "from": "Dance of the Elements"
+     },
+     "options": []
+    },
+    {
+     "card": "Fabled Passage",
+     "note": "Was TRC 529 from Federation Fleet (same art)",
+     "current": {
+      "s": "TRC",
+      "cn": "529",
+      "from": "Landing Party"
+     },
+     "options": [
+      {
+       "s": "FRC",
+       "cn": "71",
+       "from": "Multiverse Reforged"
+      },
+      {
+       "s": "SOC",
+       "cn": "130",
+       "from": "Prismari Artistry"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Art choice only",
+   "items": [
+    {
+     "card": "Arcane Signet",
+     "note": "Now from Wakanda Forever",
+     "current": {
+      "s": "MSC",
+      "cn": "194",
+      "from": "Wakanda Forever"
+     },
+     "options": [
+      {
+       "s": "FRC",
+       "cn": "20",
+       "from": "Multiverse Reforged"
+      },
+      {
+       "s": "TRC",
+       "cn": "485",
+       "from": "Landing Party"
+      },
+      {
+       "s": "ECC",
+       "cn": "55",
+       "from": "Dance of the Elements"
+      },
+      {
+       "s": "PIP",
+       "cn": "224",
+       "from": "Scrappy Survivors"
+      },
+      {
+       "s": "SOC",
+       "cn": "127",
+       "from": "Prismari Artistry"
+      }
+     ]
+    },
+    {
+     "card": "Path of Ancestry",
+     "note": "Now from Multiverse Reforged",
+     "current": {
+      "s": "FRC",
+      "cn": "77",
+      "from": "Multiverse Reforged"
+     },
+     "options": [
+      {
+       "s": "MSC",
+       "cn": "254",
+       "from": "Wakanda Forever"
+      },
+      {
+       "s": "TRC",
+       "cn": "545",
+       "from": "Landing Party"
+      },
+      {
+       "s": "ECC",
+       "cn": "158",
+       "from": "Dance of the Elements"
+      },
+      {
+       "s": "PIP",
+       "cn": "279",
+       "from": "Scrappy Survivors"
+      },
+      {
+       "s": "SOC",
+       "cn": "393",
+       "from": "Prismari Artistry"
+      }
+     ]
+    },
+    {
+     "card": "Path to Exile",
+     "note": "Now from Landing Party",
+     "current": {
+      "s": "TRC",
+      "cn": "425",
+      "from": "Landing Party"
+     },
+     "options": [
+      {
+       "s": "FRC",
+       "cn": "30",
+       "from": "Multiverse Reforged"
+      },
+      {
+       "s": "PIP",
+       "cn": "169",
+       "from": "Scrappy Survivors"
+      }
+     ]
+    },
+    {
+     "card": "Canopy Vista",
+     "note": "Now from Landing Party",
+     "current": {
+      "s": "TRC",
+      "cn": "515",
+      "from": "Landing Party"
+     },
+     "options": [
+      {
+       "s": "PIP",
+       "cn": "255",
+       "from": "Scrappy Survivors"
+      }
+     ]
+    }
+   ]
+  }
+ ]
 }
