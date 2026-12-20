@@ -1032,6 +1032,9 @@ def oracle_trim(card):
         "keywords": card.get("keywords") or [],
         "legal": [f for f in LEGAL_FORMATS if legal.get(f) in ("legal", "restricted")],
     }
+    art = card.get("illustration_id") or (faces[0].get("illustration_id") if faces else None)
+    if art:
+        out["art"] = art                # same artwork = same illustration_id (used to clear the Want List)
     banned = [f for f in LEGAL_FORMATS if legal.get(f) == "banned"]
     if banned:
         out["banned"] = banned

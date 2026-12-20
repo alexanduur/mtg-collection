@@ -36,6 +36,7 @@ jobs:
           mkdir -p /tmp/ref
           git fetch --quiet --depth 1 origin data
           git show FETCH_HEAD:mtg_lookup_1.csv.gz | gunzip > /tmp/ref/mtg_lookup_1.csv
+          git show FETCH_HEAD:scryfall_oracle_trimmed.json.gz | gunzip > /tmp/ref/scryfall_oracle_trimmed.json || true
 
       - name: Add the cards to Collection
         id: add
@@ -47,7 +48,7 @@ jobs:
           batch="${TITLE#Add to collection:}"
           batch="$(echo "$batch" | sed 's/^ *//;s/ *$//')"
           set +e
-          python add_pending.py "$batch" /tmp/issue_body.txt /tmp/ref/mtg_lookup_1.csv > /tmp/summary.txt
+          python add_pending.py "$batch" /tmp/issue_body.txt /tmp/ref/mtg_lookup_1.csv /tmp/ref/scryfall_oracle_trimmed.json > /tmp/summary.txt
           code=$?
           set -e
           cat /tmp/summary.txt

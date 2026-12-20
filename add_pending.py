@@ -15,7 +15,10 @@ from the Pending sheet and the Summary formulas are stretched to the new last ro
 
 Card details (name, rarity, colours, type, legality) come from the reference lookup CSV.
 
-Usage: python add_pending.py "BATCH" ISSUE_BODY_FILE LOOKUP_CSV   (prints a summary for the issue comment;
+Want List rows for the same artwork are then taken off the list (want_cleanup.py), if the oracle
+JSON (with "art" ids) is passed as a fourth argument.
+
+Usage: python add_pending.py "BATCH" ISSUE_BODY_FILE LOOKUP_CSV [ORACLE_JSON]   (prints a summary for the issue comment;
        writes the commit message to /tmp/pending_commit_msg.txt)
 """
 
@@ -24,6 +27,8 @@ import re
 import sys
 
 import openpyxl
+
+from want_cleanup import load_art, remove_owned_wants
 
 XLSX = "mtg_collection.xlsx"
 PENDING = "Pending"
@@ -90,6 +95,7 @@ def main():
         return 1
 
     problems, done = [], []
+    by_key_name = {}
     adds.sort(key=lambda a: a["foil"])      # plain copies first, so a foil added on top can say how many are foil
     for a in adds:
         ref = lookup.get((a["set"], a["num"].lstrip("0") or a["num"]))
@@ -102,6 +108,7 @@ def main():
             problems.append(f"{a['name'] or '?'} [{a['set']} {a['num']}] wasn't found in the card data")
             continue
         name = ref["name"]
+        by_key_name[(a["set"], a["num"].lstrip("0") or a["num"])] = name
         # same printing already on file? add to it
         hit = None
         for row in ws.iter_rows(min_row=2):
@@ -158,11 +165,19 @@ def main():
                 if isinstance(cell.value, str) and cell.value.startswith("=") and "Collection!" in cell.value:
                     cell.value = re.sub(r"(Collection!\$?[A-J]\$?\d+:\$?[A-J]\$?)\d+", lambda m: m.group(1) + str(last), cell.value)
 
+    # take cards he now has off the Want List (same artwork only)
+    unwanted = []
+    if len(sys.argv) > 4:
+        got = [(by_key_name.get((a["set"], a["num"].lstrip("0") or a["num"])) or a["name"], a["set"], a["num"]) for a in adds]
+        unwanted = remove_owned_wants(wb, got, load_art(sys.argv[4]))
+
     wb.save(XLSX)
     total = sum(a["qty"] for a in adds)
     with open("/tmp/pending_commit_msg.txt", "w", encoding="utf-8") as f:
         f.write(f"Add {total} card{'s' if total != 1 else ''} from {batch}\n")
     msg = f"Added {total} card{'s' if total != 1 else ''} to your collection: " + "; ".join(done) + "."
+    if unwanted:
+        msg += " Taken off your want list: " + "; ".join(unwanted) + "."
     if skips:
         msg += " Left out: " + ", ".join(f"{s['name']} [{s['set']} {s['num']}]" for s in skips) + "."
     print(msg)

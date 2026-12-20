@@ -34,7 +34,12 @@ website's Want list tab. Set / number are optional (blank = cheapest paper print
 Foil = "Y" to track the foil price; Added = the date it went on the list. A card can have several
 rows, one per printing the owner would buy, each with its own target. When a card's price
 reaches its target, the daily build opens a GitHub issue ("Price alert: ...") so the owner gets
-a notification. When the owner gets a wanted card, remove its row and add the card to Collection.
+a notification. When the owner gets a wanted card, it comes off the list only if the artwork matches:
+a row is removed when a printing with the same Scryfall illustration_id ("art" in
+scryfall_oracle_trimmed.json) is added - e.g. J22 208 Leonin Warleader clears PM19 23p (same art) but
+keeps SLD 22; J25 58 Brimaz clears J25 58 but keeps SLD 497. A row with no set/number is cleared by any
+copy. add_pending.py does this automatically; after adding cards straight into Collection, run
+`python want_cleanup.py /tmp/ref/scryfall_oracle_trimmed.json SET NUM [SET NUM ...]` and tell him what came off.
 The website's "Do I own this?" checker can add cards too: it opens an issue titled "Want list: add ..."
 and the "Want list from issue" workflow (add_wants.py) adds the lines, rebuilds and closes it. Only
 issues opened by the repo owner are acted on. Pull before editing - the list may have changed.
