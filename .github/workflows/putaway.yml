@@ -1,0 +1,75 @@
+# The website's Put away tab opens a GitHub issue when you're done:
+#   "Put away: done"            -> the list starts again from the time in the issue ("since: ...")
+#   "Put away: re-file done"    -> the one-off re-filing list (new MSH section etc.) is hidden
+# This updates putaway_state.json, rebuilds the site and closes the issue.
+# Only issues opened by the repo owner are acted on.
+
+name: Put away from issue
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: put-away
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: startsWith(github.event.issue.title, 'Put away:') && github.event.issue.user.login == github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update the put-away state
+        id: upd
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from datetime import datetime, timezone
+          title, body = os.environ["TITLE"].lower(), os.environ.get("BODY") or ""
+          with open("putaway_state.json", encoding="utf-8") as fh:
+              st = json.load(fh)
+          if "re-file" in title or "refile" in title:
+              st["refile_done"] = True
+              msg = "Put away: re-filing for the new layout is done"
+              reply = "Got it: the re-filing list is done and won't show any more."
+          else:
+              m = re.search(r"since:\s*(\S+)", body)
+              st["since"] = m.group(1) if m else datetime.now(timezone.utc).isoformat(timespec="seconds")
+              msg = "Put away: everything up to now is filed"
+              reply = "Got it: everything is put away. The Put away tab now starts from " + st["since"] + "."
+          with open("putaway_state.json", "w", encoding="utf-8") as fh:
+              json.dump(st, fh, indent=2)
+              fh.write("\n")
+          open("/tmp/msg.txt", "w").write(msg)
+          open("/tmp/reply.txt", "w").write(reply)
+          PY
+
+      - name: Save and rebuild the site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "${{ github.repository_owner }}"
+          git config user.email "${{ github.repository_owner }}@users.noreply.github.com"
+          git add putaway_state.json
+          git commit --quiet -F /tmp/msg.txt || echo "nothing to change"
+          git push --quiet
+          gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main
+
+      - name: Reply and close the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          msg="$(cat /tmp/reply.txt 2>/dev/null || echo 'Something went wrong; the run log says why.')"
+          gh issue comment "${{ github.event.issue.number }}" --repo "$GITHUB_REPOSITORY" --body "$msg The website updates in a couple of minutes."
+          gh issue close "${{ github.event.issue.number }}" --repo "$GITHUB_REPOSITORY"

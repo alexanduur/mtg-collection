@@ -1,0 +1,5 @@
+{
+  "since": "2026-12-18T18:20:00-05:00",
+  "refile_done": false,
+  "note": "The Put away tab lists every change made after 'since'. The website's 'Everything is put away' button moves it forward (putaway.yml); 'Re-filing is done' sets refile_done."
+}

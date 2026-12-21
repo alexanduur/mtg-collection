@@ -85,3 +85,22 @@ Scryfall can't be reached from a Claude session. The workflow publishes the refe
 on the `data` branch (gzip): `mtg_lookup_1.csv.gz`, `scryfall_prices.json.gz`,
 `scryfall_oracle_trimmed.json.gz`, `card_images.json.gz`, plus `prices_history.json`.
 Get them with: `git fetch --depth 1 origin data && git archive origin/data | tar -x -C /tmp/ref`
+
+## Physical storage and the Put away tab
+`putaway.py` holds the storage layout (from the owner's photos, Dec 20 2026) and works out each
+card's exact spot (`storage_spot`), used by the Put away tab and the deck "Where it is" view:
+- Box 1: Red, Blue, Green, White, Black columns; each runs front to back by set section, newest set
+  first (Star Trek at the front), Other at the back; mythics/rares/uncommons together.
+- Box 2: Multi/Hybrid (set sections like Box 1), Colorless and Lands (uncommons+, then a Common
+  divider), Casual (casual-only cards whose set has no section: colours, Multi/Hybrid, Colorless,
+  Lands), precon deck boxes behind. Temur Roar and Witherbloom Pestilence sit at the back of Box 1.
+- Commons drawers: Green, White, Black, Blue, Red, Multi/Hybrid (set sections inside, newest first;
+  MSH is a section in each), Modern non-Standard, Other (Standard), Star Trek (all colours).
+- A set's companion / Commander / bonus cards file in that set's section whatever their legality
+  (TRC with Star Trek, FIC/FCA with FIN, MSC with MSH, SOC/SOA with SOS, TLE with TLA, ...): see
+  SECTION_ALIAS. New set sections go in PHYS_SECTIONS (build_catalog.py); the order comes from release dates.
+The Put away tab lists every physical move since `putaway_state.json` "since" (cards added, deck
+swaps, binder pockets, cards traded away), worked out from the git history of the workbook.
+"Everything is put away" on the site opens an issue "Put away: done" and putaway.yml moves "since"
+forward; "Re-filing is done" sets "refile_done" (hides the one-off list of cards that move because the
+layout rules changed). Pull before editing putaway_state.json.

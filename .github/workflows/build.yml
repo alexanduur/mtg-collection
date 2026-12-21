@@ -15,6 +15,8 @@ on:
       - build_catalog.py
       - catalog_background.jpg
       - changes.py
+      - putaway.py
+      - putaway_state.json
       - want_alerts.py
       - proposals.json
       - add_wants.py

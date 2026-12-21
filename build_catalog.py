@@ -432,8 +432,9 @@ COLOR_ORDER = ["White", "Blue", "Black", "Red", "Green",
 # "Lands" / "Colorless", and casual-only (non-Modern) cards only under "Casual". Modern-legal TLE cards file with TLA, and SOA / SOC cards file with SOS. Every other card appears under each of its listed sets
 # that has its own section (Banishing Light, FDN + EOE, shows under both), and
 # under "Other" when none of its sets does.
-PHYS_SECTIONS = ["TRK", "FRA", "HOB", "TMT", "SPM", "ECL", "TLA", "EOE", "SOS", "FIN", "FDN"]
-SET_ALIAS = {"TLE": "TLA", "SOA": "SOS", "SOC": "SOS"}   # SOA (Mystical Archive) and SOC (Commander) cards file with SOS
+PHYS_SECTIONS = ["TRK", "FRA", "HOB", "MSH", "TMT", "SPM", "ECL", "TLA", "EOE", "SOS", "FIN", "FDN"]
+# a set's companion / Commander / bonus cards file with the main set (TRC with Star Trek, FIC with FIN, MSC with MSH...)
+from putaway import SECTION_ALIAS as SET_ALIAS, storage_spot, build_putaway
 
 
 def physical_sections(rec):
@@ -443,8 +444,7 @@ def physical_sections(rec):
     if str(rec.get("Color") or "") == "Colorless":
         # casual-only colorless cards are kept with the other casual cards
         return ["Casual"] if str(rec.get("Legality") or "").strip().lower() == "casual" else ["Colorless"]
-    if str(rec.get("Legality") or "").strip().lower() == "casual":
-        return ["Casual"]  # casual-only (non-Modern) cards have their own box section
+    casual = str(rec.get("Legality") or "").strip().lower() == "casual"
     # TLE cards that are Modern/Standard legal live with their main set, TLA
     sets = []
     for s in split_multi(rec.get("Set")):
@@ -455,6 +455,9 @@ def physical_sections(rec):
     # printings from non-category sets fold into FDN if FDN is listed, else count as Other
     if found and "FDN" not in found and any(x not in PHYS_SECTIONS for x in sets):
         found.append("Other")
+    if casual:
+        # casual-only cards file in their set's section when the set has one, else in Casual
+        return [x for x in found if x != "Other"] or ["Casual"]
     return found or ["Other"]
 
 
@@ -1652,6 +1655,38 @@ PAGE = r"""<!DOCTYPE html>
   .prop-opt .lbl { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; background: rgba(16,20,24,.85); color: #fff; }
   .prop-opt figcaption { font-size: .75rem; line-height: 1.3; margin-top: .25rem; color: var(--muted, #aaa); }
   .pend-tag.loc { background: rgba(16,20,24,.82); color: #fff; top: auto; bottom: .3rem; }
+  /* ---- Put away tab ---- */
+  .pa-tot { display: flex; flex-wrap: wrap; gap: .4rem .9rem; padding: .7rem .9rem; margin: 0 0 1rem; border: 1px solid var(--ink-line);
+            border-radius: 10px; font-size: .9rem; color: var(--text-dim); }
+  .pa-tot b { color: var(--text); }
+  .pa-tot .ok { color: var(--green); } .pa-tot .bad { color: var(--red); }
+  .pa-phase { font-size: 1.15rem; margin: 2rem 0 .3rem; color: var(--gold); }
+  .pa-phase small { display: block; color: var(--text-dim); font-size: .85rem; font-weight: 400; margin-top: .2rem; }
+  .pa-grp { margin: 1.2rem 0 .5rem; padding-bottom: .3rem; border-bottom: 1px solid var(--ink-line); display: flex;
+            justify-content: space-between; gap: .6rem; align-items: baseline; }
+  .pa-grp .cnt { color: var(--text-dim); font-size: .85rem; white-space: nowrap; }
+  .pa-grp.done { opacity: .55; }
+  .pa-grp.done .cnt { color: var(--green); }
+  .card.pa-done .frame { opacity: .3; filter: grayscale(1); }
+  .pa-check { position: absolute; top: .3rem; right: .3rem; z-index: 3; width: 1.7rem; height: 1.7rem; border-radius: 50%;
+              border: 2px solid #fff; background: rgba(16,20,24,.6); display: grid; place-items: center; font-weight: 900; color: transparent; }
+  .card.pa-done .pa-check { background: var(--green); border-color: var(--green); color: #101418; }
+  .pa-route { display: block; font-size: .74rem; line-height: 1.35; color: var(--text-dim); margin-top: .25rem; }
+  .pa-route b { color: var(--text); font-weight: 600; }
+  .pa-q { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .5rem;
+          font: 800 .8rem/1.7 system-ui, sans-serif; background: var(--gold); color: #101418; }
+  .pa-info { padding: .6rem .8rem; margin: .5rem 0; border-left: 3px solid var(--gold); color: var(--text-dim); font-size: .9rem; }
+  .bk-pocket.pa-ch { outline: 3px solid var(--green); outline-offset: 2px; cursor: pointer; }
+  .bk-pocket.pa-ch.out { outline-color: var(--red); }
+  .bk-pocket.pa-ch.qty, .bk-pocket.pa-ch.swap { outline-color: var(--gold); }
+  .bk-pocket.pa-dim { opacity: .45; }
+  .bk-pocket .pa-lbl { position: absolute; left: 4%; right: 4%; bottom: 18%; z-index: 3; text-align: center; border-radius: 6px;
+                       padding: .15rem .2rem; font: 800 .66rem/1.25 system-ui, sans-serif; background: rgba(16,20,24,.88); color: #fff; }
+  .bk-pocket.pa-done img, .bk-pocket.pa-done .bk-fb { opacity: .3; filter: grayscale(1); }
+  .bk-pocket.pa-done .pa-lbl { background: var(--green); color: #101418; }
+  .pa-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1.5rem 0 3rem; }
+  details.pa-more summary { cursor: pointer; color: var(--text-dim); font-size: .88rem; margin: .3rem 0; }
+  details.pa-more ul { margin: .3rem 0 0 1.1rem; padding: 0; font-size: .85rem; color: var(--text-dim); }
   .deck-group { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .6rem 0 .2rem; }
   .pend-tag { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .45rem; font: 800 .68rem/1.6 system-ui, sans-serif; color: #101418; }
   .pend-tag.out { background: var(--red); } .pend-tag.in { background: var(--green); }
@@ -1753,6 +1788,7 @@ PAGE = r"""<!DOCTYPE html>
     <button class="mode" data-mode="prices" type="button">Prices</button>
     <button class="mode" data-mode="wants" type="button">Want list</button>
     <button class="mode" data-mode="news" type="button">What's new</button>
+    <button class="mode" data-mode="putaway" type="button">Put away</button>
   </nav>
 </header>
 
@@ -1949,6 +1985,14 @@ PAGE = r"""<!DOCTYPE html>
     <div id="nBody"></div>
   </section>
 
+  <section id="view-putaway" hidden>
+    <div class="deck-head">
+      <h2>Put away</h2>
+      <p id="paBlurb"></p>
+    </div>
+    <div id="paBody"></div>
+  </section>
+
   <section id="view-binder" hidden>
     <div class="deck-head">
       <h2>Chocobo Binder</h2>
@@ -1983,6 +2027,7 @@ const BINDER = __BINDER__;
 const SECTION_ORDER = __SECTION_ORDER__ || ['TRK','FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FIN','FDN'];
 const WANTS = __WANTS__;         // Want List sheet
 const PENDING = __PENDING__;     // Pending sheet: new cards waiting to be checked
+const PUTAWAY = __PUTAWAY__;     // what to file / move since the last put-away (putaway.py)
 const PROPOSALS = __PROPOSALS__; // proposals.json: suggested swaps to look over (nothing changes until he says)
 (() => {   // flag the What's new button while a batch waits for a check
   const n = (PENDING || []).reduce((s, b) => s + b.cards.reduce((t, c) => t + (c.q || 0), 0), 0);
@@ -2021,6 +2066,7 @@ function setMode(mode) {
   el('view-decks').hidden = mode !== 'decks';
   el('view-builder').hidden = mode !== 'builder';
   el('view-binder').hidden = mode !== 'binder';
+  el('view-putaway').hidden = mode !== 'putaway';
   if (mode === 'decks' && !decksBuilt) buildDeckPicker();
   if (mode === 'builder' && !builderBuilt) initBuilder();
   if (mode === 'binder' && !binderBuilt) initBinder();
@@ -2028,6 +2074,7 @@ function setMode(mode) {
   if (mode === 'wants' && !wantsBuilt) initWants();
   if (mode === 'check' && !checkBuilt) initCheck();
   if (mode === 'news' && !newsBuilt) initNews();
+  if (mode === 'putaway') initPutaway();
 }
 modeButtons.forEach(b => b.onclick = () => setMode(b.dataset.mode));
 
@@ -2643,6 +2690,9 @@ function pullGroups(cards) {
       where = { grp: 'Chocobo Binder', rank: [6, sp ? sp.pg : 999, sp ? sp.pk : 0, 0], tag: sp ? `p.${sp.pg} #${sp.pk}` : 'Binder' };
     } else if (base && !/^(boxes|loose|box)$/i.test(base)) {
       where = { grp: `${base} precon`, rank: [7, 0, 0, 0], tag: '' };
+    } else if (row && row.bx) {
+      // the exact box / drawer spot worked out by putaway.py (same layout as the Put away tab)
+      where = { grp: row.bx.g, rank: row.bx.k, tag: row.bx.t || '' };
     } else {
       const ph = (row && row.ph) || ['Other'];
       let rowName = ph.includes('Lands') ? 'Lands' : ph.includes('Colorless') ? 'Colorless' : ph.includes('Casual') ? 'Casual'
@@ -2828,7 +2878,7 @@ function renderDeck(deck) {
   body.appendChild(gb);
   if (groupMode === 'where') {
     const n = document.createElement('p'); n.className = 'pr-sub';
-    n.textContent = 'In your storage order: each colour row (Red, Blue, Green, White, Black, Multi) front to back by set section, newest set first and Other last, mythics/rares/uncommons together; then Lands, Colorless and Casual; then the commons by set; then the Chocobo Binder by page and the precons. Commander and companion included.';
+    n.textContent = 'In your storage order: Box 1 (Red, Blue, Green, White, Black columns, front to back by set section, newest set first and Other last); Box 2 (Multi/Hybrid, Colorless, Lands, Casual); the commons drawers; then the Chocobo Binder by page and the precons. Commander and companion included.';
     body.appendChild(n);
   }
 
@@ -4658,6 +4708,233 @@ async function initNews() {
   });
 }
 
+/* ============================== put away ============================== */
+// Everything that changed since the last put-away (putaway.py): new cards to file, cards moving between
+// decks / the binder / the boxes, and cards leaving. Step 1 gathers what isn't in your hands yet,
+// step 2 files everything by where it goes, in the order you walk your storage. Ticks stay on this device.
+function initPutaway() {
+  const body = el('paBody');
+  body.innerHTML = '';
+  if (!PUTAWAY) {
+    el('paBlurb').textContent = 'Nothing to show yet: the list is made when the site is rebuilt.';
+    return;
+  }
+  const P = PUTAWAY;
+  const KEY = 'putaway:' + P.since;
+  let done;
+  try { done = new Set(JSON.parse(localStorage.getItem(KEY) || '[]')); } catch (e) { done = new Set(); }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify([...done])); } catch (e) {} };
+  const when = new Date(P.since);
+  const whenTxt = isNaN(when) ? P.since : when.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  el('paBlurb').innerHTML = `Everything that changed since <b>${esc(whenTxt)}</b>, the last time it was all put away. `
+    + `<b>Step 1</b> gathers the cards that aren't in your hands yet. <b>Step 2</b> files every card, in the order you walk your storage. `
+    + `Tap a card to tick it. Ticks are saved on this device. Check the counts at the top before you start filing: if they don't match the cards in your hands, something is missing.`;
+
+  const items = P.items.filter(x => x.kind !== 'info');
+  const info = P.items.filter(x => x.kind === 'info');
+  const fromNew = x => x.from === 'new';
+  const area = lbl => /^Deck /.test(lbl) ? 'Decks' : /^Chocobo Binder/.test(lbl) ? 'Chocobo Binder'
+    : /^Box 1/.test(lbl) ? 'Box 1' : /^Box 2/.test(lbl) ? 'Box 2' : /^Commons/.test(lbl) ? 'Commons drawers'
+    : /^Precon/.test(lbl) || / precon$/.test(lbl) ? 'Precons' : /^Leaves/.test(lbl) ? 'Leaving the collection' : 'Other';
+  const AREA_ORDER = ['Decks', 'Chocobo Binder', 'Box 1', 'Box 2', 'Commons drawers', 'Precons', 'Leaving the collection', 'Other'];
+  const slotOf = lbl => { const m = /p\.(\d+) #(\d+)/.exec(lbl || ''); return m ? (+m[1]) * 100 + (+m[2]) : 0; };
+  const rankOf = (lbl, k) => [AREA_ORDER.indexOf(area(lbl)), ...(k || [0, 0, 0, slotOf(lbl)])];
+  const cmp = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; };
+  const sum = arr => arr.reduce((s, x) => s + x.q, 0);
+
+  // ---- counts that have to add up ----
+  const gather = items.filter(x => !fromNew(x));
+  const inHand = sum(items.filter(fromNew)) + sum(gather);
+  const byArea = {};
+  items.forEach(x => { const a = area(x.to); byArea[a] = (byArea[a] || 0) + x.q; });
+  const pend = items.filter(x => x.pend);
+  const tot = document.createElement('div'); tot.className = 'pa-tot';
+  tot.innerHTML = `<span>New cards in hand: <b>${sum(items.filter(fromNew))}</b></span>`
+    + `<span>+ to pull out (step 1): <b>${sum(gather)}</b></span>`
+    + `<span>= <b>${inHand}</b> cards to file</span>`
+    + `<span style="flex-basis:100%;height:0"></span>`
+    + AREA_ORDER.filter(a => byArea[a]).map(a => `<span>${esc(a)}: <b>${byArea[a]}</b></span>`).join('')
+    + (P.precons && P.precons.length ? `<span style="flex-basis:100%">Already together in their deck box: ${P.precons.map(p => `<b>${esc(p.sheet)}</b> (${p.q} cards)`).join(', ')}</span>` : '')
+    + (pend.length ? `<span style="flex-basis:100%">Includes <b>${sum(pend)}</b> cards still waiting on What's new for "Add to collection".</span>` : '');
+  body.append(tot);
+
+  const prog = document.createElement('div'); prog.className = 'pa-tot';
+  body.append(prog);
+  const refreshProg = () => {
+    const g = gather.filter(x => done.has(x.id + '|g')).reduce((s, x) => s + x.q, 0);
+    const f = items.filter(x => done.has(x.id + '|f')).reduce((s, x) => s + x.q, 0);
+    prog.innerHTML = `<span>Pulled out: <b class="${g === sum(gather) ? 'ok' : ''}">${g} of ${sum(gather)}</b></span>`
+      + `<span>Filed: <b class="${f === inHand ? 'ok' : ''}">${f} of ${inHand}</b></span>`;
+    document.querySelectorAll('.pa-grp[data-ids]').forEach(h => {
+      const ids = h.dataset.ids.split('\n'), suf = h.dataset.suf;
+      const all = items.concat(P.refile || []).filter(x => ids.includes(x.id));
+      const n = all.reduce((s, x) => s + x.q, 0), d = all.filter(x => done.has(x.id + suf)).reduce((s, x) => s + x.q, 0);
+      h.querySelector('.cnt').textContent = d === n ? `${n} \u2713 done` : `${d} of ${n} done`;
+      h.classList.toggle('done', d === n);
+    });
+  };
+
+  // one card to tick
+  const fig = (x, suf, line) => {
+    const c = Object.assign({}, x.c, { q: x.q });
+    const f = cardFigure(c, { qtyBadge: false, onClick: () => {
+      done.has(x.id + suf) ? done.delete(x.id + suf) : done.add(x.id + suf);
+      f.classList.toggle('pa-done', done.has(x.id + suf));
+      save(); refreshProg(); syncPockets();
+    } });
+    f.querySelector('.fwrap').insertAdjacentHTML('beforeend', `<span class="pa-check">\u2713</span>${x.q > 1 ? `<span class="pa-q">${x.q}\u00d7</span>` : ''}`);
+    const meta = f.querySelector('.meta');
+    if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route">${line}</span>`);
+    f.classList.toggle('pa-done', done.has(x.id + suf));
+    return f;
+  };
+  const groupBlock = (title, list, suf, line) => {
+    const h = document.createElement('h3'); h.className = 'pa-grp';
+    h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = suf;
+    h.innerHTML = `<span>${esc(title)}</span><span class="cnt"></span>`;
+    const g = document.createElement('div'); g.className = 'grid small';
+    list.sort((a, b) => String(a.c.n).localeCompare(String(b.c.n))).forEach(x => g.append(fig(x, suf, line(x))));
+    body.append(h, g);
+  };
+  const phase = (t, sub) => { const h = document.createElement('h2'); h.className = 'pa-phase'; h.innerHTML = `${t}<small>${sub}</small>`; body.append(h); };
+  const groupBy = (list, keyFn, rankFn) => {
+    const m = new Map();
+    list.forEach(x => { const k = keyFn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); });
+    return [...m.entries()].sort((a, b) => cmp(rankFn(a[1][0]), rankFn(b[1][0])) || a[0].localeCompare(b[0]));
+  };
+  const srcTxt = x => x.pend ? 'waiting on What\u2019s new' : (x.src ? esc(x.src.length > 70 ? x.src.slice(0, 68) + '\u2026' : x.src) : '');
+
+  // ---- step 1: gather ----
+  if (gather.length) {
+    phase('Step 1 \u00b7 Pull these out', 'Cards that move from where they are now. Pull them all out first, so everything to file is in one pile.');
+    groupBy(gather, x => x.from, x => rankOf(x.from, x.fk)).forEach(([from, list]) =>
+      groupBlock(from, list, '|g', x => `\u2192 <b>${esc(x.to)}</b>${x.note ? '<br>' + esc(x.note) : ''}`));
+  }
+
+  // ---- step 2: file ----
+  phase('Step 2 \u00b7 File everything', 'Grouped by where each card goes, in the order you walk your storage: decks, the Chocobo Binder, Box 1 (Red \u2192 Black, front section to back), Box 2, the commons drawers, then precons.');
+  let pocketSync = () => {};
+  const syncPockets = () => pocketSync();
+  const filed = groupBy(items, x => x.to, x => rankOf(x.to, x.tk));
+  let binderShown = false;
+  filed.forEach(([to, list]) => {
+    if (area(to) === 'Chocobo Binder' && !binderShown) { binderShown = true; pocketSync = binderSpreads(body, P, done, save, refreshProg); }
+    groupBlock(to, list, '|f', x => (fromNew(x) ? `new${srcTxt(x) ? ' \u00b7 ' + srcTxt(x) : ''}` : `from <b>${esc(x.from)}</b>`) + (x.note ? '<br>' + esc(x.note) : ''));
+  });
+  if (!binderShown && Object.keys(P.pockets || {}).length) pocketSync = binderSpreads(body, P, done, save, refreshProg);
+
+  if (info.length) {
+    phase('No move needed', 'Shared copies: one card that two built decks use. It stays in one deck box and moves across when you switch decks.');
+    info.forEach(x => { const d = document.createElement('div'); d.className = 'pa-info'; d.innerHTML = `<b>${esc(x.c.n)}</b> \u2192 ${esc(x.to)}. ${esc(x.note)}`; body.append(d); });
+  }
+
+  // ---- done ----
+  const acts = document.createElement('div'); acts.className = 'pa-actions';
+  const fin = document.createElement('button'); fin.className = 'btn primary'; fin.type = 'button';
+  fin.textContent = 'Everything is put away';
+  fin.onclick = () => {
+    const f = items.filter(x => done.has(x.id + '|f')).reduce((s, x) => s + x.q, 0);
+    if (f < inHand && !confirm(`Only ${f} of ${inHand} cards are ticked as filed. Mark everything as put away anyway?`)) return;
+    const body = `since: ${P.headTime}\n\nEverything up to "${P.commits.length ? P.commits[P.commits.length - 1] : P.baseMsg}" is put away.`;
+    window.open(`https://github.com/${REPO}/issues/new?title=${encodeURIComponent('Put away: done')}&body=${encodeURIComponent(body)}`, '_blank');
+  };
+  acts.append(fin);
+  const note = document.createElement('p'); note.className = 'pr-sub';
+  note.textContent = 'This opens a GitHub issue. Submit it and the list starts again from now, with only newer changes.';
+  body.append(acts, note);
+  const more = document.createElement('details'); more.className = 'pa-more';
+  more.innerHTML = `<summary>Changes this list covers (${P.commits.length})</summary><ul>${P.commits.map(m => `<li>${esc(m)}</li>`).join('')}</ul>`;
+  body.append(more);
+
+  // ---- re-filing for the new layout ----
+  if (P.refile && P.refile.length) refileSection(body, P, done, save, refreshProg, fig, groupBy, phase, rankOf, cmp, sum);
+  refreshProg();
+}
+
+// The binder pages that changed, laid out as the binder opens, with the changed pockets outlined
+function binderSpreads(body, P, done, save, refreshProg) {
+  if (!BINDER || !BINDER.pages) return () => {};
+  const changed = Object.keys(P.pockets || {}).map(Number);
+  if (!changed.length) return () => {};
+  const pages = new Set();
+  changed.forEach(sl => { const pg = Math.floor((sl - 1) / 9) + 1; pages.add(pg); if (pg > 1) pages.add(pg % 2 === 0 ? pg + 1 : pg - 1); });
+  const h = document.createElement('h3'); h.className = 'pa-grp';
+  h.innerHTML = `<span>Chocobo Binder \u00b7 ${changed.length} pocket${changed.length === 1 ? '' : 's'} changed</span><span class="cnt"></span>`;
+  const n = document.createElement('p'); n.className = 'pr-sub';
+  n.textContent = 'Green outline = a card goes in. Red = it comes out (pull it in step 1). Gold = the count changes or another card takes the pocket. Tap an outlined pocket to tick it.';
+  body.append(h, n);
+  const byPg = new Map(BINDER.pages.map(p => [p.pg, p]));
+  const sorted = [...pages].filter(p => byPg.has(p)).sort((a, b) => a - b);
+  const spreads = [];
+  sorted.forEach(pg => {
+    const key = pg === 1 ? 1 : (pg % 2 === 0 ? pg : pg - 1);
+    let sp = spreads.find(s => s.key === key);
+    if (!sp) spreads.push(sp = { key, pgs: [] });
+    sp.pgs.push(pg);
+  });
+  const pocketEls = [];
+  const label = (ch) => ch.kind === 'in' ? 'IN' : ch.kind === 'out' ? `OUT: ${ch.was ? ch.was.n : ''}`
+    : ch.kind === 'qty' ? `${ch.was.q}\u00d7 \u2192 ${ch.now.q}\u00d7` : `IN \u00b7 replaces ${ch.was ? ch.was.n : ''}`;
+  spreads.forEach(sp => {
+    const s = document.createElement('section'); s.className = 'bk-spread';
+    sp.pgs.sort((a, b) => a - b).forEach(pg => {
+      const p = byPg.get(pg);
+      const wrap = bkPage(p);
+      const grid = wrap.querySelector('.bk-grid');
+      [...grid.children].forEach((pk, i) => {
+        const sl = (pg - 1) * 9 + i + 1, ch = P.pockets[sl];
+        if (!ch) { pk.classList.add('pa-dim'); return; }
+        let node = pk;
+        if (ch.kind === 'out' && ch.was) {      // now a spare pocket: show the card that comes out
+          node = document.createElement('div'); node.className = 'bk-pocket';
+          const img = new Image(); img.src = ch.was.i || ch.was.th || ''; img.alt = ch.was.n; node.append(img);
+          pk.replaceWith(node);
+        }
+        node.classList.add('pa-ch', ch.kind);
+        node.onclick = e => { e.stopPropagation(); const id = 'pocket|' + sl; done.has(id) ? done.delete(id) : done.add(id); save(); sync(); refreshProg(); };
+        node.insertAdjacentHTML('beforeend', `<span class="pa-lbl">${esc(label(ch))}</span>`);
+        pocketEls.push([sl, node]);
+      });
+      if (sp.pgs.length === 1 && pg !== 1) { /* single page of a pair */ }
+      s.append(wrap);
+    });
+    if (sp.key === 1) s.prepend(bkBlank('inside front cover'));
+    body.append(s);
+  });
+  const sync = () => {
+    pocketEls.forEach(([sl, node]) => node.classList.toggle('pa-done', done.has('pocket|' + sl)));
+    const d = changed.filter(sl => done.has('pocket|' + sl)).length;
+    h.querySelector('.cnt').textContent = d === changed.length ? `${d} \u2713 done` : `${d} of ${changed.length} done`;
+    h.classList.toggle('done', d === changed.length);
+  };
+  sync();
+  return sync;
+}
+
+// Cards already filed that move because the layout changed (new MSH section, companion cards with their set)
+function refileSection(body, P, done, save, refreshProg, fig, groupBy, phase, rankOf, cmp, sum) {
+  const wrap = document.createElement('details'); wrap.className = 'pa-more'; wrap.style.marginTop = '2.5rem';
+  wrap.innerHTML = `<summary><b>Re-file for the new layout \u00b7 ${sum(P.refile)} cards</b> (new MSH section; a set's companion and Commander cards file with the set). Do this after the list above.</summary>`;
+  body.append(wrap);
+  const inner = document.createElement('div'); wrap.append(inner);
+  const h2 = (t, sub) => { const h = document.createElement('h2'); h.className = 'pa-phase'; h.innerHTML = `${t}<small>${sub}</small>`; inner.append(h); };
+  const block = (title, list, suf, line) => {
+    const h = document.createElement('h3'); h.className = 'pa-grp';
+    h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = suf;
+    h.innerHTML = `<span>${esc(title)}</span><span class="cnt"></span>`;
+    const g = document.createElement('div'); g.className = 'grid small';
+    list.sort((a, b) => String(a.c.n).localeCompare(String(b.c.n))).forEach(x => g.append(fig(x, suf, line(x))));
+    inner.append(h, g);
+  };
+  h2('Pull out', 'Where these cards sit now.');
+  groupBy(P.refile, x => x.from, x => x.fk || [9]).forEach(([from, list]) => block(from, list, '|rg', x => `\u2192 <b>${esc(x.to)}</b>`));
+  h2('File', 'Their new spot.');
+  groupBy(P.refile, x => x.to, x => x.tk || [9]).forEach(([to, list]) => block(to, list, '|rf', x => `from <b>${esc(x.from)}</b>`));
+  const b = document.createElement('button'); b.className = 'btn'; b.type = 'button'; b.textContent = 'Re-filing is done';
+  b.onclick = () => window.open(`https://github.com/${REPO}/issues/new?title=${encodeURIComponent('Put away: re-file done')}&body=${encodeURIComponent('The cards are in their new sections.')}`, '_blank');
+  const a = document.createElement('div'); a.className = 'pa-actions'; a.append(b); inner.append(a);
+}
+
 /* ============================== chocobo binder ============================== */
 let binderBuilt = false;
 const BK_FILL = { White:'#f2e3bd', Blue:'#7fb6df', Black:'#a99fb2', Red:'#e08a76', Green:'#86bf96',
@@ -5057,6 +5334,8 @@ def main():
 
     print("Workbook")
     records, unmatched = build_collection_records(collection, by_key, by_name, by_name_all)
+    for rec, j in zip(collection, records):   # the exact box / drawer spot (Put away tab, deck pull lists)
+        j["bx"] = storage_spot(rec, section_order)
 
     decks = parse_decks(wb)
     decks = enrich_decks(decks, by_key, by_name, by_name_all)
@@ -5065,6 +5344,13 @@ def main():
           (" ..." if len(decks) > 6 else ""))
 
     binder = load_binder(wb, by_key, by_name, by_name_all, decks, collection)
+    try:
+        putaway = build_putaway(sys.modules[__name__], args.xlsx, wb, decks, by_key, by_name, by_name_all, section_order)
+    except Exception as exc:          # the rest of the site still builds
+        import traceback
+        traceback.print_exc()
+        print(f"  put away: skipped ({exc})")
+        putaway = None
 
     asof = datetime.now(timezone.utc).strftime("%d %B %Y").lstrip("0")
     site_url = args.site_url if args.site_url.endswith("/") else args.site_url + "/"
@@ -5074,6 +5360,7 @@ def main():
     html = html.replace("__ASOF__", asof)
     html = html.replace("__BINDER__", json.dumps(binder, separators=(",", ":")))
     html = html.replace("__SECTION_ORDER__", json.dumps(section_order), 1)
+    html = html.replace("__PUTAWAY__", json.dumps(putaway, separators=(",", ":")), 1)
     html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
     wants = load_wants(wb, by_key, by_name, by_name_all)
     html = html.replace("__WANTS__", json.dumps(wants, separators=(",", ":")), 1)
