@@ -1675,6 +1675,19 @@ PAGE = r"""<!DOCTYPE html>
   .pa-route b { color: var(--text); font-weight: 600; }
   .pa-q { position: absolute; top: .3rem; left: .3rem; z-index: 2; border-radius: 999px; padding: 0 .5rem;
           font: 800 .8rem/1.7 system-ui, sans-serif; background: var(--gold); color: #101418; }
+  .pa-pile { position: absolute; left: 4%; right: 4%; bottom: 6%; z-index: 3; text-align: center; border-radius: 8px;
+             padding: .3rem .25rem; font: 900 .95rem/1.15 system-ui, sans-serif; color: #101418; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .card.pa-done .pa-pile { opacity: .5; }
+  .pa-route { font-size: .95rem !important; line-height: 1.35 !important; }
+  .pa-to { display: block; font-size: 1.05rem; font-weight: 700; color: var(--text); margin-top: .15rem; }
+  .pa-piles { display: flex; flex-wrap: wrap; gap: .45rem; margin: 0 0 1rem; }
+  .pa-piles-h { flex-basis: 100%; color: var(--text-dim); font-size: .9rem; }
+  .pa-chip { display: inline-flex; align-items: center; gap: .35rem; border: 2px solid; border-radius: 999px; padding: .15rem .6rem; font-size: .9rem; }
+  .pa-chip i, .pa-pile-h i { display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; margin-right: .35rem; vertical-align: middle; }
+  .pa-pile-h { font-size: 1.25rem; margin-top: 2.2rem; }
+  .pa-sub { margin: 1rem 0 .4rem; color: var(--gold); font-weight: 700; font-size: 1rem; }
+  .pa-find { width: 100%; max-width: 30rem; margin: .3rem 0 .6rem; padding: .6rem .8rem; font-size: 1rem; }
+  @media (max-width: 640px) { .pa-pile { font-size: .8rem; } .pa-to { font-size: .95rem; } }
   .pa-info { padding: .6rem .8rem; margin: .5rem 0; border-left: 3px solid var(--gold); color: var(--text-dim); font-size: .9rem; }
   .bk-pocket.pa-ch { outline: 3px solid var(--green); outline-offset: 2px; cursor: pointer; }
   .bk-pocket.pa-ch.out { outline-color: var(--red); }
@@ -4727,8 +4740,8 @@ function initPutaway() {
   const when = new Date(P.since);
   const whenTxt = isNaN(when) ? P.since : when.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   el('paBlurb').innerHTML = `Everything that changed since <b>${esc(whenTxt)}</b>, the last time it was all put away. `
-    + `<b>Step 1</b> gathers the cards that aren't in your hands yet. <b>Step 2</b> files every card, in the order you walk your storage. `
-    + `Tap a card to tick it. Ticks are saved on this device. Check the counts at the top before you start filing: if they don't match the cards in your hands, something is missing.`;
+    + `<b>1</b> Pull out the cards that move. <b>2</b> Sort everything into piles on the couch (the coloured label on each card). <b>3</b> Put each pile away in one sweep. `
+    + `Tap a card to tick it; ticks are saved on this device. If a pile's count doesn't match the cards in it, something is missing.`;
 
   const items = P.items.filter(x => x.kind !== 'info');
   const info = P.items.filter(x => x.kind === 'info');
@@ -4763,8 +4776,10 @@ function initPutaway() {
   const refreshProg = () => {
     const g = gather.filter(x => done.has(x.id + '|g')).reduce((s, x) => s + x.q, 0);
     const f = items.filter(x => done.has(x.id + '|f')).reduce((s, x) => s + x.q, 0);
-    prog.innerHTML = `<span>Pulled out: <b class="${g === sum(gather) ? 'ok' : ''}">${g} of ${sum(gather)}</b></span>`
-      + `<span>Filed: <b class="${f === inHand ? 'ok' : ''}">${f} of ${inHand}</b></span>`;
+    const so = items.filter(x => fromNew(x) && done.has(x.id + '|s')).reduce((s, x) => s + x.q, 0), nn = sum(items.filter(fromNew));
+    prog.innerHTML = `<span>1 · Pulled out: <b class="${g === sum(gather) ? 'ok' : ''}">${g} of ${sum(gather)}</b></span>`
+      + `<span>2 · Sorted: <b class="${so === nn ? 'ok' : ''}">${so} of ${nn}</b></span>`
+      + `<span>3 · Put away: <b class="${f === inHand ? 'ok' : ''}">${f} of ${inHand}</b></span>`;
     document.querySelectorAll('.pa-grp[data-ids]').forEach(h => {
       const ids = h.dataset.ids.split('\n'), suf = h.dataset.suf;
       const all = items.concat(P.refile || []).filter(x => ids.includes(x.id));
@@ -4774,27 +4789,45 @@ function initPutaway() {
     });
   };
 
-  // one card to tick
-  const fig = (x, suf, line) => {
+  // ---- piles: where each card goes, at the level you sort on the couch (one box column, one drawer, one deck) ----
+  const pileOf = lbl => {
+    const p = String(lbl || '').split(' \u00b7 ');
+    if (p[0] === 'Box 1' || p[0] === 'Box 2' || p[0] === 'Commons') return { pile: p.slice(0, 2).join(' \u00b7 '), rest: p.slice(2).join(' \u00b7 ') };
+    if (p[0] === 'Precon') return { pile: 'Precons', rest: p.slice(1).join(' \u00b7 ') };
+    if (/^Chocobo Binder/.test(lbl)) return { pile: 'Chocobo Binder', rest: String(lbl).replace(/^Chocobo Binder\s*/, '') };
+    return { pile: String(lbl), rest: '' };
+  };
+  const PILE_FILL = { Red: '#e08a76', Blue: '#7fb6df', Green: '#86bf96', White: '#f2e3bd', Black: '#a99fb2',
+                      'Multi/Hybrid': '#dcc271', Colorless: '#9aa0a8', Lands: '#c8b48a' };
+  const pileFill = pile => { const m = Object.keys(PILE_FILL).find(c => pile.includes(c)); return m ? PILE_FILL[m] : (/Binder/.test(pile) ? '#e8c46a' : /^Deck/.test(pile) ? '#c9a2e8' : '#cfd3d8'); };
+  const pileRank = x => { const r = rankOf(x.to, x.tk); return [r[0], r[1], r[2]]; };
+  const pileShort = pile => pile.replace(/^Commons \u00b7 /, 'Commons \u00b7 ').replace(' drawer', '');
+
+  // one card to tick, with a big label saying where it goes
+  const fig = (x, suf, line, showPile = true) => {
     const c = Object.assign({}, x.c, { q: x.q });
     const f = cardFigure(c, { qtyBadge: false, onClick: () => {
       done.has(x.id + suf) ? done.delete(x.id + suf) : done.add(x.id + suf);
       f.classList.toggle('pa-done', done.has(x.id + suf));
       save(); refreshProg(); syncPockets();
     } });
-    f.querySelector('.fwrap').insertAdjacentHTML('beforeend', `<span class="pa-check">\u2713</span>${x.q > 1 ? `<span class="pa-q">${x.q}\u00d7</span>` : ''}`);
+    const pl = pileOf(x.to).pile;
+    f.querySelector('.fwrap').insertAdjacentHTML('beforeend', `<span class="pa-check">\u2713</span>${x.q > 1 ? `<span class="pa-q">${x.q}\u00d7</span>` : ''}`
+      + (showPile ? `<span class="pa-pile" style="background:${pileFill(pl)}">${esc(pileShort(pl))}</span>` : ''));
     const meta = f.querySelector('.meta');
     if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route">${line}</span>`);
     f.classList.toggle('pa-done', done.has(x.id + suf));
+    f.dataset.name = String(x.c.n).toLowerCase();
     return f;
   };
-  const groupBlock = (title, list, suf, line) => {
-    const h = document.createElement('h3'); h.className = 'pa-grp';
+  const groupBlock = (title, list, suf, line, opts = {}) => {
+    const h = document.createElement(opts.tag || 'h3'); h.className = 'pa-grp' + (opts.cls ? ' ' + opts.cls : '');
     h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = suf;
-    h.innerHTML = `<span>${esc(title)}</span><span class="cnt"></span>`;
+    h.innerHTML = `<span>${opts.html || esc(title)}</span><span class="cnt"></span>`;
     const g = document.createElement('div'); g.className = 'grid small';
-    list.sort((a, b) => String(a.c.n).localeCompare(String(b.c.n))).forEach(x => g.append(fig(x, suf, line(x))));
-    body.append(h, g);
+    list.sort(opts.sort || ((a, b) => String(a.c.n).localeCompare(String(b.c.n)))).forEach(x => g.append(fig(x, suf, line(x), opts.showPile !== false)));
+    (opts.into || body).append(h, g);
+    return g;
   };
   const phase = (t, sub) => { const h = document.createElement('h2'); h.className = 'pa-phase'; h.innerHTML = `${t}<small>${sub}</small>`; body.append(h); };
   const groupBy = (list, keyFn, rankFn) => {
@@ -4802,26 +4835,64 @@ function initPutaway() {
     list.forEach(x => { const k = keyFn(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); });
     return [...m.entries()].sort((a, b) => cmp(rankFn(a[1][0]), rankFn(b[1][0])) || a[0].localeCompare(b[0]));
   };
-  const srcTxt = x => x.pend ? 'waiting on What\u2019s new' : (x.src ? esc(x.src.length > 70 ? x.src.slice(0, 68) + '\u2026' : x.src) : '');
+  const cut = (t, n) => t.length > n ? t.slice(0, n - 1).replace(/[\s,:;(]+$/, '') + '\u2026' : t;
+  const srcName = x => x.pend ? `${x.src || 'New cards'} (waiting on What\u2019s new)` : cut(x.src || 'New cards', 90);
+  const toLine = x => `<span class="pa-to">\u2192 ${esc(x.to)}</span>${x.note ? '<br>' + esc(x.note) : ''}`;
 
-  // ---- step 1: gather ----
+  // ---- the piles to lay out ----
+  const piles = groupBy(items, x => pileOf(x.to).pile, pileRank);
+  const lay = document.createElement('div'); lay.className = 'pa-piles';
+  lay.innerHTML = `<div class="pa-piles-h">Piles to lay out on the couch (${piles.length})</div>`
+    + piles.map(([p, l]) => `<span class="pa-chip" style="border-color:${pileFill(p)}"><i style="background:${pileFill(p)}"></i>${esc(p)} <b>${sum(l)}</b></span>`).join('');
+  body.append(lay);
+
+  // ---- step 1: pull out ----
   if (gather.length) {
-    phase('Step 1 \u00b7 Pull these out', 'Cards that move from where they are now. Pull them all out first, so everything to file is in one pile.');
+    phase('Step 1 \u00b7 Pull these out', 'Cards that move from where they are now. Pull them out and put each one straight on its pile (the coloured label).');
     groupBy(gather, x => x.from, x => rankOf(x.from, x.fk)).forEach(([from, list]) =>
-      groupBlock(from, list, '|g', x => `\u2192 <b>${esc(x.to)}</b>${x.note ? '<br>' + esc(x.note) : ''}`));
+      groupBlock(from, list, '|g', toLine));
   }
 
-  // ---- step 2: file ----
-  phase('Step 2 \u00b7 File everything', 'Grouped by where each card goes, in the order you walk your storage: decks, the Chocobo Binder, Box 1 (Red \u2192 Black, front section to back), Box 2, the commons drawers, then precons.');
+  // ---- step 2: sort into piles ----
+  phase('Step 2 \u00b7 Sort into piles', 'Go through each stack of new cards. The coloured label on each card is the pile it goes on. Can\u2019t find a card? Type its name.');
+  const find = document.createElement('input');
+  find.type = 'search'; find.className = 'pa-find'; find.placeholder = 'Find a card: type part of its name';
+  body.append(find);
+  const sortWrap = document.createElement('div'); body.append(sortWrap);
+  groupBy(items.filter(fromNew), srcName, x => [x.pend ? 1 : 0]).forEach(([src, list]) =>
+    groupBlock(src, list, '|s', toLine, { into: sortWrap }));
+  find.oninput = () => {
+    const q = find.value.trim().toLowerCase();
+    sortWrap.querySelectorAll('.card').forEach(f => { f.hidden = !!q && !f.dataset.name.includes(q); });
+    sortWrap.querySelectorAll('.pa-grp').forEach(h => {
+      const g = h.nextElementSibling;
+      const any = [...g.children].some(f => !f.hidden);
+      h.hidden = g.hidden = !any;
+    });
+  };
+
+  // ---- step 3: put away, pile by pile ----
+  phase('Step 3 \u00b7 Put each pile away', 'One pile at a time. Inside a pile the cards are in the order they sit: front section to back, then A\u2013Z, so you can sweep through once.');
   let pocketSync = () => {};
   const syncPockets = () => pocketSync();
-  const filed = groupBy(items, x => x.to, x => rankOf(x.to, x.tk));
-  let binderShown = false;
-  filed.forEach(([to, list]) => {
-    if (area(to) === 'Chocobo Binder' && !binderShown) { binderShown = true; pocketSync = binderSpreads(body, P, done, save, refreshProg); }
-    groupBlock(to, list, '|f', x => (fromNew(x) ? `new${srcTxt(x) ? ' \u00b7 ' + srcTxt(x) : ''}` : `from <b>${esc(x.from)}</b>`) + (x.note ? '<br>' + esc(x.note) : ''));
+  piles.forEach(([pile, list]) => {
+    const h = document.createElement('h3'); h.className = 'pa-pile-h';
+    h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = '|f';
+    h.innerHTML = `<span><i style="background:${pileFill(pile)}"></i>${esc(pile)}</span><span class="cnt"></span>`;
+    h.classList.add('pa-grp');
+    body.append(h);
+    if (pile === 'Chocobo Binder') pocketSync = binderSpreads(body, P, done, save, refreshProg);
+    const subs = groupBy(list, x => pileOf(x.to).rest || '', x => (x.tk || rankOf(x.to)).slice(0, 4).concat([slotOf(x.to)]));
+    subs.forEach(([rest, sl]) => {
+      if (subs.length > 1 || rest) {
+        const s = document.createElement('div'); s.className = 'pa-sub'; s.textContent = rest || 'Main section'; body.append(s);
+      }
+      const g = document.createElement('div'); g.className = 'grid small';
+      sl.sort((a, b) => cmp(a.tk || [], b.tk || []) || String(a.c.n).localeCompare(String(b.c.n)))
+        .forEach(x => g.append(fig(x, '|f', fromNew(x) ? `new \u00b7 ${esc(cut(srcName(x), 40))}` : `from <b>${esc(x.from)}</b>`, false)));
+      body.append(g);
+    });
   });
-  if (!binderShown && Object.keys(P.pockets || {}).length) pocketSync = binderSpreads(body, P, done, save, refreshProg);
 
   if (info.length) {
     phase('No move needed', 'Shared copies: one card that two built decks use. It stays in one deck box and moves across when you switch decks.');
