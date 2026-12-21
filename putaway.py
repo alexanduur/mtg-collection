@@ -40,7 +40,8 @@ BOX1 = ["Red", "Blue", "Green", "White", "Black"]
 CASUAL_ORDER = ["Red", "Blue", "Green", "White", "Black", "Multi/Hybrid", "Colorless", "Lands"]
 DRAWERS = ["Green", "White", "Black", "Blue", "Red", "Multi/Hybrid",
            "Modern non-Standard", "Other (Standard)", "Star Trek"]
-RARITY_IX = {"M": 0, "R": 1, "U": 2, "C": 3, "S": 1, "B": 1}
+# order inside a box section, front to back: uncommons, then rares, then mythics (each Z -> A); commons apart
+RARITY_IX = {"U": 0, "R": 1, "M": 2, "C": 3, "S": 1, "B": 1}
 RARITY_WORD = {"M": "Mythic", "R": "Rare", "U": "Uncommon", "C": "Common"}
 
 # Precon tabs whose cards are NOT kept together any more
@@ -124,8 +125,8 @@ def storage_spot(rec, order, rules="new"):
             return {"g": "Commons \u00b7 Modern non-Standard drawer", "k": [2, 6, 0, CASUAL_ORDER.index(col)], "t": col}
         return {"g": "Commons \u00b7 Other (Standard) drawer", "k": [2, 7, 0, CASUAL_ORDER.index(col)], "t": col}
     if col == "Multi/Hybrid":
-        return {"g": f"Box 2 \u00b7 Multi/Hybrid \u00b7 {sname}", "k": [1, 0, si, 0], "t": RARITY_WORD[rar]}
-    return {"g": f"Box 1 \u00b7 {col} \u00b7 {sname}", "k": [0, BOX1.index(col), si, 0], "t": RARITY_WORD[rar]}
+        return {"g": f"Box 2 \u00b7 Multi/Hybrid \u00b7 {sname}", "k": [1, 0, si, ri], "t": RARITY_WORD[rar]}
+    return {"g": f"Box 1 \u00b7 {col} \u00b7 {sname}", "k": [0, BOX1.index(col), si, ri], "t": RARITY_WORD[rar]}
 
 
 # ----------------------------------------------------------------------------
@@ -493,6 +494,17 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                     return v[1]
         return key[0]
 
+    def spot_k(label_, key):
+        """Rank of this card's own spot (section, then rarity group) when the label is a box / drawer spot."""
+        if label_ not in spots:
+            return None
+        rec = rows_h.get(key) or rows_b.get(key) if key else None
+        if rec:
+            sp = storage_spot(rec, order)
+            if sp["g"] == label_:
+                return sp["k"]
+        return spots[label_]
+
     # ---- the moves: for each card, copies leave some places and arrive at others ----
     GONE = "Leaves the collection (traded / given away)"
 
@@ -589,7 +601,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                 items.append({
                     "id": f"{kind}|{name}|{key[1]}|{key[2]}|{frm}|{to}",
                     "c": card_json(display_name(key), key[1], key[2], q), "q": q, "from": frm, "to": to,
-                    "fk": spots.get(srcx[0]), "tk": spots.get(dst[0]), "kind": kind, "note": note,
+                    "fk": spot_k(srcx[0], key), "tk": spot_k(dst[0], key), "kind": kind, "note": note,
                     "src": src_of(key) if kind == "new" else "", "slot": slot, "fslot": fslot,
                     "pend": bool((rec or {}).get("_pending")) and kind == "new",
                 })
@@ -666,7 +678,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                 if old["g"] == l:
                     continue
                 refile.append({"c": card_json(rec["Card"], key[1], key[2], q), "q": q,
-                               "from": old["g"], "to": l, "tk": spots.get(l), "fk": old["k"],
+                               "from": old["g"], "to": l, "tk": storage_spot(rec, order)["k"], "fk": old["k"],
                                "id": f"refile|{name}|{key[1]}|{key[2]}"})
 
     # ---- the card already sitting next to each one (so you can see where it slots in) ----
@@ -686,7 +698,9 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
             if l in wanted and q > 0:
                 there = q - arriving.get((l, name), 0)
                 if there > 0:
-                    in_spot.setdefault(l, []).append((sort_key(display_name(key)), display_name(key), key, there))
+                    rec = rows_h.get(key) or rows_b.get(key) or {}
+                    in_spot.setdefault(l, []).append((sort_key(display_name(key)), display_name(key), key, there,
+                                                      RARITY_IX[_rarity(rec.get("Rarity"))]))
     for l in in_spot:
         in_spot[l].sort()
     thumbs = {}
@@ -702,17 +716,20 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
         if not lst:
             continue
         me = sort_key(it["c"]["n"])
+        rr = RARITY_IX[_rarity((it["c"].get("r") or "R")[:1])]
         same = [e for e in lst if e[0] == me]
-        # the boxes and drawers are alphabetised Z -> A, front to back
-        earlier = [e for e in lst if e[0] > me]     # comes before it (later in the alphabet)
-        later = [e for e in lst if e[0] < me]
+        # order front to back: rarity group (uncommons, rares, mythics), then Z -> A by name
+        pos = lambda e: (e[4], tuple(-ord(ch) for ch in e[0]) + (1,))
+        mine = (rr, tuple(-ord(ch) for ch in me) + (1,))
+        earlier = sorted([e for e in lst if e[0] != me and pos(e) < mine], key=pos, reverse=True)
+        later = sorted([e for e in lst if e[0] != me and pos(e) > mine], key=pos, reverse=True)
         nb = {}
         if same:
             nb["same"] = sum(e[3] for e in same)
         if earlier:
-            nb["after"] = thumb(earlier[0][1], earlier[0][2])     # the card it goes after
+            nb["after"] = thumb(earlier[0][1], earlier[0][2])     # the card right in front of it
         if later:
-            nb["before"] = thumb(later[-1][1], later[-1][2])      # the card it goes before
+            nb["before"] = thumb(later[-1][1], later[-1][2])      # the card right behind it
         it["nb"] = nb
 
     head_time = _git(repo, "log", "-1", "--format=%cI", "--", fname).decode().strip()
