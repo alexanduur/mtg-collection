@@ -565,7 +565,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                 q = min(dst[1], srcx[1])
                 dst[1] -= q
                 srcx[1] -= q
-                key = dst[2] or srcx[2]
+                key = srcx[2] or dst[2]   # the copy you pick up
                 frm, to = srcx[0], dst[0]
                 fslot = slot = None
                 if frm == "Chocobo Binder":
@@ -637,9 +637,14 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
 
     # ---- re-filing for the new layout (MSH section, companion cards with their set) ----
     refile = []
+    filing_now = {}
+    for it in items:
+        k = (it["to"], _front(it["c"]["n"]))
+        filing_now[k] = filing_now.get(k, 0) + it["q"]
     if not state.get("refile_done"):
         for name, locs in loc_h.items():
             for l, (q, key) in locs.items():
+                q -= filing_now.get((l, name), 0)       # being filed there in this round already
                 if q <= 0 or l.startswith(("Deck", "Precon", "Chocobo Binder")):
                     continue
                 rec = rows_h.get(key)
