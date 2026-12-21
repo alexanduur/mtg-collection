@@ -4948,8 +4948,8 @@ function initPutaway() {
         const k = n => String(n).split(' // ')[0].toLowerCase().replace(/[^a-z0-9 ]/g, '');
         const same = [...new Set(CARDS.filter(x => x.bx && x.bx.g === c.bx.g && !(x.dk && x.dk.length) && k(x.n) !== k(c.n)).map(x => x))]
           .sort((a, b) => k(a.n).localeCompare(k(b.n)));
-        // front to back: uncommons, rares, mythics, each Z -> A
-        const rr = x => ({ U: 0, R: 1, M: 2, C: 3 })[String(x.r || 'R')[0]] ?? 1;
+        // front to back: mythics, rares, uncommons, each Z -> A
+        const rr = x => ({ M: 0, R: 1, U: 2, C: 3 })[String(x.r || 'R')[0]] ?? 1;
         const before = (a, b) => rr(a) - rr(b) || k(b.n).localeCompare(k(a.n));   // < 0: a sits in front of b
         same.sort(before);
         const prev = same.filter(x => before(x, c) < 0).pop(), next = same.find(x => before(x, c) > 0);
@@ -4965,7 +4965,7 @@ function initPutaway() {
   // ---- step 3: put away, pile by pile ----
   const jump3 = document.createElement('a'); jump3.id = 'paStep3';
   body.append(jump3);
-  phase('Step 3 \u00b7 Put each pile away', 'One pile at a time. Inside a pile the cards are in the order they sit: front section to back; in a section uncommons, then rares, then mythics, each Z\u2013A. Sweep through once.');
+  phase('Step 3 \u00b7 Put each pile away', 'One pile at a time. Inside a pile the cards are in the order they sit: front section to back; in a section mythics, then rares, then uncommons, each Z\u2013A. Sweep through once.');
   let pocketSync = () => {};
   const syncPockets = () => pocketSync();
   // which stacks to show: switch off the ones not sorted yet, to check just the piles already made

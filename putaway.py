@@ -40,8 +40,9 @@ BOX1 = ["Red", "Blue", "Green", "White", "Black"]
 CASUAL_ORDER = ["Red", "Blue", "Green", "White", "Black", "Multi/Hybrid", "Colorless", "Lands"]
 DRAWERS = ["Green", "White", "Black", "Blue", "Red", "Multi/Hybrid",
            "Modern non-Standard", "Other (Standard)", "Star Trek"]
-# order inside a box section, front to back: uncommons, then rares, then mythics (each Z -> A); commons apart
-RARITY_IX = {"U": 0, "R": 1, "M": 2, "C": 3, "S": 1, "B": 1}
+# order inside a box section, top of the pile / front to back: mythics, then rares, then uncommons
+# (each Z -> A), the same way he enters cards; commons are kept apart
+RARITY_IX = {"M": 0, "R": 1, "U": 2, "C": 3, "S": 1, "B": 1}
 RARITY_WORD = {"M": "Mythic", "R": "Rare", "U": "Uncommon", "C": "Common"}
 
 # Precon tabs whose cards are NOT kept together any more
