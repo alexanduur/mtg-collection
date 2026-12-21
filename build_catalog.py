@@ -461,7 +461,7 @@ def physical_sections(rec):
     return found or ["Other"]
 
 
-def build_collection_records(collection, by_key, by_name, by_name_all):
+def build_collection_records(collection, by_key, by_name, by_name_all, order=None):
     records, unmatched = [], []
     foils = foil_printings(collection)
     for rec in collection:
@@ -482,6 +482,8 @@ def build_collection_records(collection, by_key, by_name, by_name_all):
         if not j["s"]:
             j["s"] = str(rec.get("Set") or "")
         j["ph"] = physical_sections(rec)
+        if order:
+            j["bx"] = storage_spot(rec, order)   # the exact box / drawer spot (Put away tab, deck pull lists)
         if not j["cn"]:
             j["cn"] = str(rec.get("Collector #") or "")
         # every printing in this row, e.g. a merged "CMM, FDN" / "32, 497" row -> [["CMM","32"],["FDN","497"]]
@@ -5437,9 +5439,7 @@ def main():
         write_card_images(os.path.join(ref_dir, IMAGES_JSON), collection, by_key)
 
     print("Workbook")
-    records, unmatched = build_collection_records(collection, by_key, by_name, by_name_all)
-    for rec, j in zip(collection, records):   # the exact box / drawer spot (Put away tab, deck pull lists)
-        j["bx"] = storage_spot(rec, section_order)
+    records, unmatched = build_collection_records(collection, by_key, by_name, by_name_all, section_order)
 
     decks = parse_decks(wb)
     decks = enrich_decks(decks, by_key, by_name, by_name_all)
