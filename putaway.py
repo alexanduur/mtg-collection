@@ -6,8 +6,8 @@ Storage (photos, Dec 20 2026):
           section, newest set first (Star Trek at the front) and Other at the back; mythics,
           rares and uncommons sit together in a section.
   Box 2   Multi/Hybrid (set sections like Box 1), Colorless and Lands (uncommons and up, then a
-          Common divider), Casual (casual-only cards whose set has no section: the colours,
-          Multi/Hybrid, Colorless, Lands), and the precon deck boxes behind them.
+          Common divider), and the precon deck boxes. (The Casual section was dropped Dec 21 2026:
+          casual-only cards file like any other card; casual commons go in the non-Standard drawer.)
   Commons drawers: Green, White, Black, Blue, Red, Multi/Hybrid (each with set sections, newest
           first), then Modern non-Standard, Other (Standard) and Star Trek (all colours).
   A set's companion / Commander cards file in that set's section (TRC with Star Trek, FIC with
@@ -102,18 +102,21 @@ def storage_spot(rec, order, rules="new"):
     def casual_box(sub):
         return {"g": f"Box 2 \u00b7 Casual \u00b7 {sub}", "k": [1, 3, CASUAL_ORDER.index(sub), ri], "t": RARITY_WORD[rar]}
 
+    # Dec 21 2026: the Casual section is gone; casual-only cards file like any other card
+    # (lands -> Lands, colorless -> Colorless, the rest -> their set's section or Other; commons -> non-Standard)
+    no_casual = rules == "new"
     if is_land:
-        if casual:
+        if casual and not no_casual:
             return casual_box("Lands")
         return {"g": "Box 2 \u00b7 Lands" + (" \u00b7 commons" if common else ""), "k": [1, 2, 1 if common else 0, ri],
                 "t": RARITY_WORD[rar]}
     if col == "Colorless":
-        if casual:
+        if casual and not no_casual:
             return casual_box("Colorless")
         return {"g": "Box 2 \u00b7 Colorless" + (" \u00b7 commons" if common else ""), "k": [1, 1, 1 if common else 0, ri],
                 "t": RARITY_WORD[rar]}
     # casual-only cards: in their set's section when the set has one (new rules), else Casual
-    if casual and (rules == "old" or sec == "Other"):
+    if casual and rules == "old":
         return casual_box(col)
     if common:
         if sec == "TRK":
@@ -121,7 +124,7 @@ def storage_spot(rec, order, rules="new"):
         if sec != "Other" and not (rules == "old" and legal == "modern"):
             d = DRAWERS.index(col)
             return {"g": f"Commons \u00b7 {col} drawer \u00b7 {sname}", "k": [2, d, si, 0], "t": ""}
-        if legal == "modern":
+        if legal in ("modern", "casual"):
             return {"g": "Commons \u00b7 Modern non-Standard drawer", "k": [2, 6, 0, CASUAL_ORDER.index(col)], "t": col}
         return {"g": "Commons \u00b7 Other (Standard) drawer", "k": [2, 7, 0, CASUAL_ORDER.index(col)], "t": col}
     if col == "Multi/Hybrid":

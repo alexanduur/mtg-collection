@@ -90,10 +90,10 @@ Get them with: `git fetch --depth 1 origin data && git archive origin/data | tar
 `putaway.py` holds the storage layout (from the owner's photos, Dec 20 2026) and works out each
 card's exact spot (`storage_spot`), used by the Put away tab and the deck "Where it is" view:
 - Box 1: Red, Blue, Green, White, Black columns; each runs front to back by set section, newest set
-  first (Star Trek at the front), Other at the back; mythics/rares/uncommons together, Z -> A by name.
+  first (Star Trek at the front), Other at the back; uncommons, then rares, then mythics, each Z -> A by name.
 - Box 2: Multi/Hybrid (set sections like Box 1), Colorless and Lands (uncommons+, then a Common
-  divider), Casual (casual-only cards whose set has no section: colours, Multi/Hybrid, Colorless,
-  Lands), precon deck boxes behind. Temur Roar and Witherbloom Pestilence sit at the back of Box 1.
+  divider), precon deck boxes behind. No Casual section (dropped Dec 21 2026): casual-only cards file
+  like any other card, and casual-only commons go in the Modern non-Standard drawer. Temur Roar and Witherbloom Pestilence sit at the back of Box 1.
 - Commons drawers: Green, White, Black, Blue, Red, Multi/Hybrid (set sections inside, newest first;
   MSH is a section in each), Modern non-Standard, Other (Standard), Star Trek (all colours).
 - A set's companion / Commander / bonus cards file in that set's section whatever their legality

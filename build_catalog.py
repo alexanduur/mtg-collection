@@ -438,12 +438,11 @@ from putaway import SECTION_ALIAS as SET_ALIAS, storage_spot, build_putaway
 
 
 def physical_sections(rec):
+    # (no Casual section any more, Dec 21 2026: casual-only cards file like the rest)
     if "Land" in str(rec.get("Type") or ""):
-        # casual-only lands are kept with the other casual cards
-        return ["Casual"] if str(rec.get("Legality") or "").strip().lower() == "casual" else ["Lands"]
+        return ["Lands"]
     if str(rec.get("Color") or "") == "Colorless":
-        # casual-only colorless cards are kept with the other casual cards
-        return ["Casual"] if str(rec.get("Legality") or "").strip().lower() == "casual" else ["Colorless"]
+        return ["Colorless"]
     casual = str(rec.get("Legality") or "").strip().lower() == "casual"
     # TLE cards that are Modern/Standard legal live with their main set, TLA
     sets = []
@@ -457,7 +456,7 @@ def physical_sections(rec):
         found.append("Other")
     if casual:
         # casual-only cards file in their set's section when the set has one, else in Casual
-        return [x for x in found if x != "Other"] or ["Casual"]
+        return [x for x in found if x != "Other"] or ["Other"]
     return found or ["Other"]
 
 
@@ -2383,7 +2382,7 @@ const byRarity = (a, b) => {
 };
 fillSelect(el('rarity'), [...new Set(CARDS.map(c => c.r))].filter(Boolean).sort(byRarity));
 fillSelect(el('set'),    [...new Set(CARDS.map(c => c.s))].filter(Boolean).sort());
-fillSelect(el('phys'),   [...SECTION_ORDER, 'Other', 'Casual', 'Lands', 'Colorless']);
+fillSelect(el('phys'),   [...SECTION_ORDER, 'Other', 'Lands', 'Colorless']);
 
 /* ---- smart search ----
    - every word must match somewhere (name, type line or rules text), in any order
