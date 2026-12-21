@@ -1704,6 +1704,10 @@ PAGE = r"""<!DOCTYPE html>
   .pa-same { font-size: .82rem; color: var(--gold); font-weight: 700; }
   .pa-pilehd { font-size: .8rem; font-weight: 800; color: var(--text); text-transform: uppercase; letter-spacing: .03em; }
   .pa-ord { display: inline-block; font-weight: 800; color: #101418; background: var(--gold); border-radius: 6px; padding: 0 .4rem; margin-bottom: .2rem; }
+  button.pa-chip { background: none; color: var(--text); cursor: pointer; font: inherit; font-size: .9rem; border-color: var(--gold); }
+  button.pa-chip.off { opacity: .4; text-decoration: line-through; border-color: var(--ink-line); }
+  .pa-sub[hidden], [hidden].grid, div[hidden] { display: none !important; }
+  #paStep3 { display: block; scroll-margin-top: calc(var(--navh, 2.6rem) + 1rem); }
   .pa-info { padding: .6rem .8rem; margin: .5rem 0; border-left: 3px solid var(--gold); color: var(--text-dim); font-size: .9rem; }
   .bk-pocket.pa-ch { outline: 3px solid var(--green); outline-offset: 2px; cursor: pointer; }
   .bk-pocket.pa-ch.out { outline-color: var(--red); }
@@ -4789,6 +4793,7 @@ function initPutaway() {
     + AREA_ORDER.filter(a => byArea[a]).map(a => `<span>${esc(a)}: <b>${byArea[a]}</b></span>`).join('')
     + (P.precons && P.precons.length ? `<span style="flex-basis:100%">Already together in their deck box: ${P.precons.map(p => `<b>${esc(p.sheet)}</b> (${p.q} cards)`).join(', ')}</span>` : '')
     + (pend.length ? `<span style="flex-basis:100%">Includes <b>${sum(pend)}</b> cards still waiting on What's new for "Add to collection".</span>` : '');
+  tot.insertAdjacentHTML('beforeend', `<span style="flex-basis:100%"><a href="#paStep3" class="link-btn">Jump to Step 3: check and put away each pile \u2193</a></span>`);
   body.append(tot);
 
   const prog = document.createElement('div'); prog.className = 'pa-tot';
@@ -4956,27 +4961,69 @@ function initPutaway() {
   };
 
   // ---- step 3: put away, pile by pile ----
+  const jump3 = document.createElement('a'); jump3.id = 'paStep3';
+  body.append(jump3);
   phase('Step 3 \u00b7 Put each pile away', 'One pile at a time. Inside a pile the cards are in the order they sit: front section to back, then Z\u2013A, so you can sweep through once.');
   let pocketSync = () => {};
   const syncPockets = () => pocketSync();
+  // which stacks to show: switch off the ones not sorted yet, to check just the piles already made
+  const srcKey = x => fromNew(x) ? srcName(x) : (/^Precon/.test(x.from) ? x.from : 'Pulled out of decks & the binder');
+  const SRC_KEY = 'putawaySrcOff:' + P.since;
+  let off;
+  try { off = new Set(JSON.parse(localStorage.getItem(SRC_KEY) || '[]')); } catch (e) { off = new Set(); }
+  const srcs = [...new Set(items.map(srcKey))];
+  const chips = document.createElement('div'); chips.className = 'pa-piles';
+  chips.innerHTML = '<div class="pa-piles-h">Show cards from (tap to switch a stack off, e.g. ones you haven\u2019t sorted yet):</div>';
+  body.append(chips);
+  const step3 = document.createElement('div'); body.append(step3);
+  const blocks = [];
   piles.forEach(([pile, list]) => {
+    const blk = document.createElement('div'); step3.append(blk);
     const h = document.createElement('h3'); h.className = 'pa-pile-h';
     h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = '|f';
-    h.innerHTML = `<span><i style="background:${pileFill(pile)}"></i>${esc(pile)}</span><span class="cnt"></span>`;
+    h.innerHTML = `<span><i style="background:${pileFill(pile)}"></i>${esc(pile)} <small class="pr-sub pa-showing"></small></span><span class="cnt"></span>`;
     h.classList.add('pa-grp');
-    body.append(h);
-    if (pile === 'Chocobo Binder') pocketSync = binderSpreads(body, P, done, save, refreshProg);
+    blk.append(h);
+    if (pile === 'Chocobo Binder') pocketSync = binderSpreads(blk, P, done, save, refreshProg);
     const subs = groupBy(list, x => pileOf(x.to).rest || '', x => (x.tk || rankOf(x.to)).slice(0, 4).concat([slotOf(x.to)]));
+    const parts = [];
     subs.forEach(([rest, sl]) => {
+      let sh = null;
       if (subs.length > 1 || rest) {
-        const s = document.createElement('div'); s.className = 'pa-sub'; s.textContent = rest || 'Main section'; body.append(s);
+        sh = document.createElement('div'); sh.className = 'pa-sub'; sh.textContent = rest || 'Main section'; blk.append(sh);
       }
       const g = document.createElement('div'); g.className = 'grid small';
-      sl.sort(pileOrder)
-        .forEach(x => g.append(fig(x, '|f', fromNew(x) ? `new \u00b7 ${esc(cut(srcName(x), 40))}` : `from <b>${esc(x.from)}</b>`, false)));
-      body.append(g);
+      sl.sort(pileOrder).forEach(x => {
+        const f = fig(x, '|f', fromNew(x) ? `new \u00b7 ${esc(cut(srcName(x), 40))}` : `from <b>${esc(x.from)}</b>`, false);
+        f.dataset.src = srcKey(x); f.dataset.q = x.q;
+        g.append(f);
+      });
+      blk.append(g);
+      parts.push([sh, g]);
     });
+    blocks.push({ blk, h, parts, total: sum(list) });
   });
+  const applySrc = () => {
+    try { localStorage.setItem(SRC_KEY, JSON.stringify([...off])); } catch (e) {}
+    chips.querySelectorAll('.pa-chip').forEach(c => c.classList.toggle('off', off.has(c.dataset.src)));
+    blocks.forEach(({ blk, h, parts, total }) => {
+      let shown = 0;
+      parts.forEach(([sh, g]) => {
+        let any = 0;
+        [...g.children].forEach(f => { const hide = off.has(f.dataset.src); f.hidden = hide; if (!hide) { any++; shown += +f.dataset.q; } });
+        g.hidden = !any; if (sh) sh.hidden = !any;
+      });
+      blk.hidden = !shown;
+      h.querySelector('.pa-showing').textContent = off.size ? `\u00b7 showing ${shown} of ${total}` : '';
+    });
+  };
+  srcs.forEach(src => {
+    const c = document.createElement('button'); c.type = 'button'; c.className = 'pa-chip'; c.dataset.src = src;
+    c.innerHTML = `${esc(cut(src, 60))} <b>${sum(items.filter(x => srcKey(x) === src))}</b>`;
+    c.onclick = () => { off.has(src) ? off.delete(src) : off.add(src); applySrc(); };
+    chips.append(c);
+  });
+  applySrc();
 
   if (info.length) {
     phase('No move needed', 'Shared copies: one card that two built decks use. It stays in one deck box and moves across when you switch decks.');
