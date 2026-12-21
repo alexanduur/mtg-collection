@@ -4776,14 +4776,14 @@ function initPutaway() {
   const isPushedOut = x => /^Chocobo Binder/.test(x.from) && x.fslot && pk(x.fslot) && ['out', 'swap'].includes(pk(x.fslot).kind)
                            && !/^Leaves/.test(x.to) && !/^Deck/.test(x.to);
   const HOLD_TO = 'Binder later (on hold)';
-  const all = P.items.map(x => (hold && isNewPocket(x)) ? Object.assign({}, x, { to: HOLD_TO, holdFor: x.to, tk: null }) : x)
-                     .filter(x => !(hold && isPushedOut(x)));
+  // cards coming out of the binder still come out (they'd come out anyway)
+  const all = P.items.map(x => (hold && isNewPocket(x)) ? Object.assign({}, x, { to: HOLD_TO, holdFor: x.to, tk: null }) : x);
   const items = all.filter(x => x.kind !== 'info');
   const info = all.filter(x => x.kind === 'info');
   const holdBox = document.createElement('div'); holdBox.className = 'pa-info';
   const nHold = items.filter(x => x.to === HOLD_TO).reduce((s, x) => s + x.q, 0);
   holdBox.innerHTML = hold
-    ? `<b>Chocobo Binder is on hold.</b> ${nHold} card${nHold === 1 ? '' : 's'} that need a new pocket go in a <b>Binder later</b> stack, and nothing is taken out of the binder to make room. Copies joining a pocket that's already there still go in. `
+    ? `<b>Chocobo Binder is on hold.</b> ${nHold} card${nHold === 1 ? '' : 's'} that need a new pocket go in a <b>Binder later</b> stack (their pockets stay empty for now). Cards coming out of the binder still come out, and copies joining a pocket that's already there still go in. `
       + `Leave "Everything is put away" until the binder is done too, so the held cards stay on this list. `
     : `<b>Chocobo Binder: everything goes in now.</b> `;
   const hb = document.createElement('button'); hb.type = 'button'; hb.className = 'btn';
