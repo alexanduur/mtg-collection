@@ -624,12 +624,13 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
         if not bc.is_precon(d):
             continue
         frm = f"Precon \u00b7 {d['sheet']}"
-        order_in = {}
-        for i, c in enumerate((d.get("main") or []) + (d.get("side") or []), 1):
-            order_in.setdefault(_front(c["n"]), i)
+        # a sealed precon comes in collector-number order (FDC 187, 188, 189 ...)
         for it in items:
             if it["from"] == frm:
-                it["ord"] = order_in.get(_front(it["c"]["n"]))
+                m = re.match(r"\d+", str(it["c"]["cn"] or ""))
+                it["ord"] = int(m.group()) if m else 9999
+                it["ordl"] = f'{it["c"]["s"]} {it["c"]["cn"]}'
+
     precon_notes = [{"sheet": sh, "q": sum(v.get(f"Precon \u00b7 {sh}", [0])[0] for v in loc_h.values())}
                     for sh in new_precons]
 

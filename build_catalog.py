@@ -4873,8 +4873,8 @@ function initPutaway() {
     // cards from a precon you're taking apart: in the order they sit in the deck, numbered
     const inDeckOrder = list.length && list.every(x => x.ord);
     list.sort(inDeckOrder ? ((a, b) => a.ord - b.ord) : (opts.sort || ((a, b) => String(a.c.n).localeCompare(String(b.c.n)))))
-      .forEach(x => g.append(fig(x, suf, (inDeckOrder ? `<span class="pa-ord">#${x.ord} in the deck</span>` : '') + line(x), opts.showPile !== false, opts.mode || 'box')));
-    if (inDeckOrder) h.querySelector('span').insertAdjacentHTML('beforeend', ' <small class="pr-sub">\u00b7 in the order of the deck list</small>');
+      .forEach(x => g.append(fig(x, suf, (inDeckOrder ? `<span class="pa-ord">${esc(x.ordl || '#' + x.ord)}</span>` : '') + line(x), opts.showPile !== false, opts.mode || 'box')));
+    if (inDeckOrder) h.querySelector('span').insertAdjacentHTML('beforeend', ' <small class="pr-sub">\u00b7 in collector-number order, the way the deck comes</small>');
     (opts.into || body).append(h, g);
     return g;
   };
