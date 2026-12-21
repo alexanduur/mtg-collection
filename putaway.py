@@ -365,6 +365,13 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
         totals = {}
         for k, (q, rec) in owned.items():
             totals[k[0]] = totals.get(k[0], 0) + q
+        # more copies placed than owned (a deck copy taken from the binder but recorded as "Boxes"):
+        # the binder pocket is the one that's really empty
+        for name, ls in loc.items():
+            over = sum(v[0] for v in ls.values()) - totals.get(name, 0)
+            e = ls.get("Chocobo Binder")
+            if over > 0 and e and e[0] > 0:
+                e[0] -= min(over, e[0])
         for name, tot in totals.items():
             placed = sum(v[0] for v in loc.get(name, {}).values())
             box_left = tot - placed
@@ -530,7 +537,20 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
         elif newq < 0:
             gk = next((k for k in own_b if k[0] == name and own_b[k][0] > own_h.get(k, [0])[0]), None)
             dests.append([GONE, -newq, gk])
-        if not dests or not sources:
+        if not sources:
+            continue
+        # copies leaving a deck / the binder / a precon with no new place recorded go back home:
+        # their binder pocket if the card has one, else their box spot
+        spare = sum(x[1] for x in sources if x[0] != "new") - sum(x[1] for x in dests)
+        if spare > 0:
+            k0 = next((x[2] for x in sources if x[2]), None) or next((k for k in own_h if k[0] == name), None)
+            if name in first_slot_h:
+                dests.append(["Chocobo Binder", spare, k0])
+            elif k0 and (rows_h.get(k0) or rows_b.get(k0)):
+                sp = storage_spot(rows_h.get(k0) or rows_b.get(k0), order)
+                spots[sp["g"]] = sp["k"]
+                dests.append([sp["g"], spare, k0])
+        if not dests:
             continue
         dests.sort(key=lambda x: (rank(x[0]), x[0]))
         for dst in dests:
