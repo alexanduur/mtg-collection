@@ -1695,6 +1695,7 @@ PAGE = r"""<!DOCTYPE html>
   .pa-nbimg b { position: absolute; left: .4rem; right: .4rem; bottom: .2rem; font-size: .82rem; line-height: 1.2; color: #fff;
                 text-shadow: 0 1px 3px #000, 0 0 6px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pa-same { font-size: .82rem; color: var(--gold); font-weight: 700; }
+  .pa-pilehd { font-size: .8rem; font-weight: 800; color: var(--text); text-transform: uppercase; letter-spacing: .03em; }
   .pa-info { padding: .6rem .8rem; margin: .5rem 0; border-left: 3px solid var(--gold); color: var(--text-dim); font-size: .9rem; }
   .bk-pocket.pa-ch { outline: 3px solid var(--green); outline-offset: 2px; cursor: pointer; }
   .bk-pocket.pa-ch.out { outline-color: var(--red); }
@@ -4781,6 +4782,7 @@ function initPutaway() {
   const prog = document.createElement('div'); prog.className = 'pa-tot';
   body.append(prog);
   const refreshProg = () => {
+    if (typeof updatePileNb === 'function') updatePileNb();
     const g = gather.filter(x => done.has(x.id + '|g')).reduce((s, x) => s + x.q, 0);
     const f = items.filter(x => done.has(x.id + '|f')).reduce((s, x) => s + x.q, 0);
     const so = items.filter(x => fromNew(x) && done.has(x.id + '|s')).reduce((s, x) => s + x.q, 0), nn = sum(items.filter(fromNew));
@@ -4820,7 +4822,21 @@ function initPutaway() {
       + `${nb.before ? nbCard('and before', nb.before) : '<div class="pa-same">Last card in this spot</div>'}</div>`;
   };
   // one card to tick, with a big label saying where it goes
-  const fig = (x, suf, line, showPile = true) => {
+  const pileFigs = [];   // cards in steps 1-2: they show where they go in the pile on the couch
+  const pileOrder = (a, b) => cmp(a.tk || [], b.tk || []) || slotOf(a.to) - slotOf(b.to) || String(a.c.n).localeCompare(String(b.c.n));
+  const onPile = x => done.has(x.id + '|g') || done.has(x.id + '|s');
+  const pileCard = (lbl, c) => nbCard(lbl, [c.n, c.s, c.cn, c.th || c.i]);
+  const updatePileNb = () => pileFigs.forEach(({ x, box }) => {
+    const pl = pileOf(x.to).pile;
+    const there = items.filter(y => y !== x && onPile(y) && pileOf(y.to).pile === pl);
+    const above = there.filter(y => pileOrder(y, x) < 0).sort(pileOrder).pop();
+    const below = there.filter(y => pileOrder(y, x) >= 0).sort(pileOrder)[0];
+    const head = `<div class="pa-pilehd">In the ${esc(pl)} pile</div>`;
+    if (!above && !below) { box.innerHTML = head + `<div class="pa-same">First card on this pile</div>`; return; }
+    box.innerHTML = head + (above ? pileCard('Goes under', above.c) : `<div class="pa-same">Goes on the very top</div>`)
+      + (below ? pileCard(above ? 'and on top of' : 'on top of', below.c) : `<div class="pa-same">${above ? 'It\u2019s the new bottom card' : ''}</div>`);
+  });
+  const fig = (x, suf, line, showPile = true, mode = 'box') => {
     const c = Object.assign({}, x.c, { q: x.q });
     const f = cardFigure(c, { qtyBadge: false, onClick: () => {
       done.has(x.id + suf) ? done.delete(x.id + suf) : done.add(x.id + suf);
@@ -4831,7 +4847,8 @@ function initPutaway() {
     f.querySelector('.fwrap').insertAdjacentHTML('beforeend', `<span class="pa-check">\u2713</span>${x.q > 1 ? `<span class="pa-q">${x.q}\u00d7</span>` : ''}`
       + (showPile ? `<span class="pa-pile" style="background:${pileFill(pl)}">${esc(pileShort(pl))}</span>` : ''));
     const meta = f.querySelector('.meta');
-    if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route">${line}</span>` + nbHtml(x));
+    if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route">${line}</span>` + (mode === 'pile' ? '<div class="pa-nb pa-pilenb"></div>' : nbHtml(x)));
+    if (mode === 'pile' && meta) pileFigs.push({ x, box: meta.querySelector('.pa-pilenb') });
     f.classList.toggle('pa-done', done.has(x.id + suf));
     f.dataset.name = String(x.c.n).toLowerCase();
     return f;
@@ -4841,7 +4858,7 @@ function initPutaway() {
     h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = suf;
     h.innerHTML = `<span>${opts.html || esc(title)}</span><span class="cnt"></span>`;
     const g = document.createElement('div'); g.className = 'grid small';
-    list.sort(opts.sort || ((a, b) => String(a.c.n).localeCompare(String(b.c.n)))).forEach(x => g.append(fig(x, suf, line(x), opts.showPile !== false)));
+    list.sort(opts.sort || ((a, b) => String(a.c.n).localeCompare(String(b.c.n)))).forEach(x => g.append(fig(x, suf, line(x), opts.showPile !== false, opts.mode || 'box')));
     (opts.into || body).append(h, g);
     return g;
   };
@@ -4864,19 +4881,19 @@ function initPutaway() {
 
   // ---- step 1: pull out ----
   if (gather.length) {
-    phase('Step 1 \u00b7 Pull these out', 'Cards that move from where they are now. Pull them out and put each one straight on its pile (the coloured label).');
+    phase('Step 1 \u00b7 Pull these out', 'Cards that move from where they are now. Put each one on its pile (the coloured label), in the spot shown under it, then tick it: each pile stays in put-away order, top card first.');
     groupBy(gather, x => x.from, x => rankOf(x.from, x.fk)).forEach(([from, list]) =>
-      groupBlock(from, list, '|g', toLine));
+      groupBlock(from, list, '|g', toLine, { mode: 'pile' }));
   }
 
   // ---- step 2: sort into piles ----
-  phase('Step 2 \u00b7 Sort into piles', 'Go through each stack of new cards. The coloured label on each card is the pile it goes on. Can\u2019t find a card? Type its name.');
+  phase('Step 2 \u00b7 Sort into piles', 'Go through each stack of new cards. The coloured label is the pile; under the card it shows which card in that pile it goes under or on top of. Tick it once it\u2019s on the pile. Can\u2019t find a card? Type its name.');
   const find = document.createElement('input');
   find.type = 'search'; find.className = 'pa-find'; find.placeholder = 'Find a card: type part of its name';
   body.append(find);
   const sortWrap = document.createElement('div'); body.append(sortWrap);
   groupBy(items.filter(fromNew), srcName, x => [x.pend ? 1 : 0]).forEach(([src, list]) =>
-    groupBlock(src, list, '|s', toLine, { into: sortWrap }));
+    groupBlock(src, list, '|s', toLine, { into: sortWrap, mode: 'pile' }));
   find.oninput = () => {
     const q = find.value.trim().toLowerCase();
     sortWrap.querySelectorAll('.card').forEach(f => { f.hidden = !!q && !f.dataset.name.includes(q); });
