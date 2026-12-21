@@ -1668,6 +1668,7 @@ PAGE = r"""<!DOCTYPE html>
             justify-content: space-between; gap: .6rem; align-items: baseline; }
   .pa-grp .cnt { color: var(--text-dim); font-size: .85rem; white-space: nowrap; }
   .pa-grp.done { opacity: .55; }
+  .pa-grp[hidden], .grid[hidden] { display: none !important; }
   .pa-grp.done .cnt { color: var(--green); }
   .card.pa-done .frame { opacity: .3; filter: grayscale(1); }
   .pa-check { position: absolute; top: .3rem; right: .3rem; z-index: 3; width: 1.7rem; height: 1.7rem; border-radius: 50%;
@@ -4896,14 +4897,46 @@ function initPutaway() {
   const sortWrap = document.createElement('div'); body.append(sortWrap);
   groupBy(items.filter(fromNew), srcName, x => [x.pend ? 1 : 0]).forEach(([src, list]) =>
     groupBlock(src, list, '|s', toLine, { into: sortWrap, mode: 'pile' }));
+  const extra = document.createElement('div'); body.insertBefore(extra, sortWrap);
   find.oninput = () => {
     const q = find.value.trim().toLowerCase();
     sortWrap.querySelectorAll('.card').forEach(f => { f.hidden = !!q && !f.dataset.name.includes(q); });
+    let shown = 0;
     sortWrap.querySelectorAll('.pa-grp').forEach(h => {
       const g = h.nextElementSibling;
       const any = [...g.children].some(f => !f.hidden);
       h.hidden = g.hidden = !any;
+      if (any) shown++;
     });
+    // not on this list (e.g. a card you pulled out to look at): show where it lives anyway
+    extra.innerHTML = '';
+    if (q.length < 3 || shown) return;
+    const hits = CARDS.filter(c => String(c.n).toLowerCase().includes(q) && c.bx).slice(0, 8);
+    const h = document.createElement('div'); h.className = 'pa-sub';
+    h.textContent = hits.length ? 'Not on this list. Here is where it lives:' : 'No card by that name in your collection.';
+    extra.append(h);
+    if (!hits.length) return;
+    const g = document.createElement('div'); g.className = 'grid small';
+    hits.forEach(c => {
+      const f = cardFigure(c, { qtyBadge: true, onClick: () => openDetail(c) });
+      const spot = binderSpot(c.n);
+      const where = spot ? `Chocobo Binder p.${spot.pg} #${spot.pk}` : c.bx.g;
+      f.querySelector('.fwrap').insertAdjacentHTML('beforeend', `<span class="pa-pile" style="background:${pileFill(pileOf(where).pile)}">${esc(pileShort(pileOf(where).pile))}</span>`);
+      const meta = f.querySelector('.meta');
+      // the cards it sits between in that spot (A-Z)
+      let nb = '';
+      if (!spot) {
+        const k = n => String(n).split(' // ')[0].toLowerCase().replace(/[^a-z0-9 ]/g, '');
+        const same = [...new Set(CARDS.filter(x => x.bx && x.bx.g === c.bx.g && !(x.dk && x.dk.length) && k(x.n) !== k(c.n)).map(x => x))]
+          .sort((a, b) => k(a.n).localeCompare(k(b.n)));
+        const prev = same.filter(x => k(x.n) < k(c.n)).pop(), next = same.find(x => k(x.n) > k(c.n));
+        nb = `<div class="pa-nb">${prev ? nbCard('Goes after', [prev.n, prev.s, prev.cn, prev.th || prev.i]) : '<div class="pa-same">First card in this spot</div>'}`
+          + `${next ? nbCard('and before', [next.n, next.s, next.cn, next.th || next.i]) : ''}</div>`;
+      }
+      if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route"><span class="pa-to">\u2192 ${esc(where)}</span>${c.dk && c.dk.length ? 'In deck: ' + esc(c.dk.join(', ')) : ''}</span>` + nb);
+      g.append(f);
+    });
+    extra.append(g);
   };
 
   // ---- step 3: put away, pile by pile ----
