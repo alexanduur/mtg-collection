@@ -4835,7 +4835,9 @@ function initPutaway() {
   };
   // one card to tick, with a big label saying where it goes
   const pileFigs = [];   // cards in steps 1-2: they show where they go in the pile on the couch
-  const pileOrder = (a, b) => cmp(a.tk || [], b.tk || []) || slotOf(a.to) - slotOf(b.to) || String(a.c.n).localeCompare(String(b.c.n));
+  // boxes and drawers are alphabetised Z -> A (front to back), so a pile is too
+  const zToA = (a, b) => String(b).localeCompare(String(a));
+  const pileOrder = (a, b) => cmp(a.tk || [], b.tk || []) || slotOf(a.to) - slotOf(b.to) || zToA(a.c.n, b.c.n);
   const onPile = x => done.has(x.id + '|g') || done.has(x.id + '|s');
   const pileCard = (lbl, c) => nbCard(lbl, [c.n, c.s, c.cn, c.th || c.i]);
   const updatePileNb = () => pileFigs.forEach(({ x, box }) => {
@@ -4942,7 +4944,8 @@ function initPutaway() {
         const k = n => String(n).split(' // ')[0].toLowerCase().replace(/[^a-z0-9 ]/g, '');
         const same = [...new Set(CARDS.filter(x => x.bx && x.bx.g === c.bx.g && !(x.dk && x.dk.length) && k(x.n) !== k(c.n)).map(x => x))]
           .sort((a, b) => k(a.n).localeCompare(k(b.n)));
-        const prev = same.filter(x => k(x.n) < k(c.n)).pop(), next = same.find(x => k(x.n) > k(c.n));
+        // Z -> A: the card before it is the next one up the alphabet
+        const prev = same.filter(x => k(x.n) > k(c.n))[0], next = same.filter(x => k(x.n) < k(c.n)).pop();
         nb = `<div class="pa-nb">${prev ? nbCard('Goes after', [prev.n, prev.s, prev.cn, prev.th || prev.i]) : '<div class="pa-same">First card in this spot</div>'}`
           + `${next ? nbCard('and before', [next.n, next.s, next.cn, next.th || next.i]) : ''}</div>`;
       }
@@ -4953,7 +4956,7 @@ function initPutaway() {
   };
 
   // ---- step 3: put away, pile by pile ----
-  phase('Step 3 \u00b7 Put each pile away', 'One pile at a time. Inside a pile the cards are in the order they sit: front section to back, then A\u2013Z, so you can sweep through once.');
+  phase('Step 3 \u00b7 Put each pile away', 'One pile at a time. Inside a pile the cards are in the order they sit: front section to back, then Z\u2013A, so you can sweep through once.');
   let pocketSync = () => {};
   const syncPockets = () => pocketSync();
   piles.forEach(([pile, list]) => {
@@ -4969,7 +4972,7 @@ function initPutaway() {
         const s = document.createElement('div'); s.className = 'pa-sub'; s.textContent = rest || 'Main section'; body.append(s);
       }
       const g = document.createElement('div'); g.className = 'grid small';
-      sl.sort((a, b) => cmp(a.tk || [], b.tk || []) || String(a.c.n).localeCompare(String(b.c.n)))
+      sl.sort(pileOrder)
         .forEach(x => g.append(fig(x, '|f', fromNew(x) ? `new \u00b7 ${esc(cut(srcName(x), 40))}` : `from <b>${esc(x.from)}</b>`, false)));
       body.append(g);
     });

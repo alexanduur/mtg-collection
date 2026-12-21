@@ -124,8 +124,8 @@ def storage_spot(rec, order, rules="new"):
             return {"g": "Commons \u00b7 Modern non-Standard drawer", "k": [2, 6, 0, CASUAL_ORDER.index(col)], "t": col}
         return {"g": "Commons \u00b7 Other (Standard) drawer", "k": [2, 7, 0, CASUAL_ORDER.index(col)], "t": col}
     if col == "Multi/Hybrid":
-        return {"g": f"Box 2 \u00b7 Multi/Hybrid \u00b7 {sname}", "k": [1, 0, si, ri], "t": RARITY_WORD[rar]}
-    return {"g": f"Box 1 \u00b7 {col} \u00b7 {sname}", "k": [0, BOX1.index(col), si, ri], "t": RARITY_WORD[rar]}
+        return {"g": f"Box 2 \u00b7 Multi/Hybrid \u00b7 {sname}", "k": [1, 0, si, 0], "t": RARITY_WORD[rar]}
+    return {"g": f"Box 1 \u00b7 {col} \u00b7 {sname}", "k": [0, BOX1.index(col), si, 0], "t": RARITY_WORD[rar]}
 
 
 # ----------------------------------------------------------------------------
@@ -703,15 +703,16 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
             continue
         me = sort_key(it["c"]["n"])
         same = [e for e in lst if e[0] == me]
-        before = [e for e in lst if e[0] < me]
-        after = [e for e in lst if e[0] > me]
+        # the boxes and drawers are alphabetised Z -> A, front to back
+        earlier = [e for e in lst if e[0] > me]     # comes before it (later in the alphabet)
+        later = [e for e in lst if e[0] < me]
         nb = {}
         if same:
             nb["same"] = sum(e[3] for e in same)
-        if before:
-            nb["after"] = thumb(before[-1][1], before[-1][2])     # the card it goes after
-        if after:
-            nb["before"] = thumb(after[0][1], after[0][2])        # the card it goes before
+        if earlier:
+            nb["after"] = thumb(earlier[0][1], earlier[0][2])     # the card it goes after
+        if later:
+            nb["before"] = thumb(later[-1][1], later[-1][2])      # the card it goes before
         it["nb"] = nb
 
     head_time = _git(repo, "log", "-1", "--format=%cI", "--", fname).decode().strip()
