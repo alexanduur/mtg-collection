@@ -4766,13 +4766,35 @@ function initPutaway() {
     + `<b>1</b> Pull out the cards that move. <b>2</b> Sort everything into piles on the couch (the coloured label on each card). <b>3</b> Put each pile away in one sweep. `
     + `Tap a card to tick it; ticks are saved on this device. If a pile's count doesn't match the cards in it, something is missing.`;
 
-  const items = P.items.filter(x => x.kind !== 'info');
-  const info = P.items.filter(x => x.kind === 'info');
+  // Binder on hold (until the Marvel cards are in): cards for a NEW pocket wait in a "binder later" stack, and
+  // cards a new card would push out stay in the binder for now. Copies joining a pocket that's already there go in.
+  const HOLD_KEY = 'putawayBinderHold';
+  let hold = true;
+  try { hold = localStorage.getItem(HOLD_KEY) !== 'off'; } catch (e) {}
+  const pk = sl => (P.pockets || {})[sl];
+  const isNewPocket = x => /^Chocobo Binder/.test(x.to) && x.slot && pk(x.slot) && ['in', 'swap'].includes(pk(x.slot).kind);
+  const isPushedOut = x => /^Chocobo Binder/.test(x.from) && x.fslot && pk(x.fslot) && ['out', 'swap'].includes(pk(x.fslot).kind)
+                           && !/^Leaves/.test(x.to) && !/^Deck/.test(x.to);
+  const HOLD_TO = 'Binder later (on hold)';
+  const all = P.items.map(x => (hold && isNewPocket(x)) ? Object.assign({}, x, { to: HOLD_TO, holdFor: x.to, tk: null }) : x)
+                     .filter(x => !(hold && isPushedOut(x)));
+  const items = all.filter(x => x.kind !== 'info');
+  const info = all.filter(x => x.kind === 'info');
+  const holdBox = document.createElement('div'); holdBox.className = 'pa-info';
+  const nHold = items.filter(x => x.to === HOLD_TO).reduce((s, x) => s + x.q, 0);
+  holdBox.innerHTML = hold
+    ? `<b>Chocobo Binder is on hold.</b> ${nHold} card${nHold === 1 ? '' : 's'} that need a new pocket go in a <b>Binder later</b> stack, and nothing is taken out of the binder to make room. Copies joining a pocket that's already there still go in. `
+      + `Leave "Everything is put away" until the binder is done too, so the held cards stay on this list. `
+    : `<b>Chocobo Binder: everything goes in now.</b> `;
+  const hb = document.createElement('button'); hb.type = 'button'; hb.className = 'btn';
+  hb.textContent = hold ? 'Do the binder now' : 'Put the binder on hold';
+  hb.onclick = () => { try { localStorage.setItem(HOLD_KEY, hold ? 'off' : 'on'); } catch (e) {} initPutaway(); };
+  holdBox.append(hb);
   const fromNew = x => x.from === 'new';
-  const area = lbl => /^Deck /.test(lbl) ? 'Decks' : /^Chocobo Binder/.test(lbl) ? 'Chocobo Binder'
+  const area = lbl => /^Deck /.test(lbl) ? 'Decks' : /^Binder later/.test(lbl) ? 'Binder later (on hold)' : /^Chocobo Binder/.test(lbl) ? 'Chocobo Binder'
     : /^Box 1/.test(lbl) ? 'Box 1' : /^Box 2/.test(lbl) ? 'Box 2' : /^Commons/.test(lbl) ? 'Commons drawers'
     : /^Precon/.test(lbl) || / precon$/.test(lbl) ? 'Precons' : /^Leaves/.test(lbl) ? 'Leaving the collection' : 'Other';
-  const AREA_ORDER = ['Decks', 'Chocobo Binder', 'Box 1', 'Box 2', 'Commons drawers', 'Precons', 'Leaving the collection', 'Other'];
+  const AREA_ORDER = ['Decks', 'Chocobo Binder', 'Binder later (on hold)', 'Box 1', 'Box 2', 'Commons drawers', 'Precons', 'Leaving the collection', 'Other'];
   const slotOf = lbl => { const m = /p\.(\d+) #(\d+)/.exec(lbl || ''); return m ? (+m[1]) * 100 + (+m[2]) : 0; };
   const rankOf = (lbl, k) => [AREA_ORDER.indexOf(area(lbl)), ...(k || [0, 0, 0, slotOf(lbl)])];
   const cmp = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; } return 0; };
@@ -4793,7 +4815,7 @@ function initPutaway() {
     + (P.precons && P.precons.length ? `<span style="flex-basis:100%">Already together in their deck box: ${P.precons.map(p => `<b>${esc(p.sheet)}</b> (${p.q} cards)`).join(', ')}</span>` : '')
     + (pend.length ? `<span style="flex-basis:100%">Includes <b>${sum(pend)}</b> cards still waiting on What's new for "Add to collection".</span>` : '');
   tot.insertAdjacentHTML('beforeend', `<span style="flex-basis:100%"><a href="#paStep3" class="link-btn">Jump to Step 3: check and put away each pile \u2193</a></span>`);
-  body.append(tot);
+  body.append(tot, holdBox);
 
   const prog = document.createElement('div'); prog.className = 'pa-tot';
   body.append(prog);
@@ -4820,11 +4842,12 @@ function initPutaway() {
     if (p[0] === 'Box 1' || p[0] === 'Box 2' || p[0] === 'Commons') return { pile: p.slice(0, 2).join(' \u00b7 '), rest: p.slice(2).join(' \u00b7 ') };
     if (p[0] === 'Precon') return { pile: 'Precons', rest: p.slice(1).join(' \u00b7 ') };
     if (/^Chocobo Binder/.test(lbl)) return { pile: 'Chocobo Binder', rest: String(lbl).replace(/^Chocobo Binder\s*/, '') };
+    if (lbl === 'Binder later (on hold)') return { pile: lbl, rest: '' };
     return { pile: String(lbl), rest: '' };
   };
   const PILE_FILL = { Red: '#e08a76', Blue: '#7fb6df', Green: '#86bf96', White: '#f2e3bd', Black: '#a99fb2',
                       'Multi/Hybrid': '#dcc271', Colorless: '#9aa0a8', Lands: '#c8b48a' };
-  const pileFill = pile => { const m = Object.keys(PILE_FILL).find(c => pile.includes(c)); return m ? PILE_FILL[m] : (/Binder/.test(pile) ? '#e8c46a' : /^Deck/.test(pile) ? '#c9a2e8' : '#cfd3d8'); };
+  const pileFill = pile => { if (/on hold/.test(pile)) return '#f0a35e'; const m = Object.keys(PILE_FILL).find(c => pile.includes(c)); return m ? PILE_FILL[m] : (/Binder/.test(pile) ? '#e8c46a' : /^Deck/.test(pile) ? '#c9a2e8' : '#cfd3d8'); };
   const pileRank = x => { const r = rankOf(x.to, x.tk); return [r[0], r[1], r[2]]; };
   const pileShort = pile => pile.replace(/^Commons \u00b7 /, 'Commons \u00b7 ').replace(' drawer', '');
 
@@ -4892,7 +4915,7 @@ function initPutaway() {
   };
   const cut = (t, n) => t.length > n ? t.slice(0, n - 1).replace(/[\s,:;(]+$/, '') + '\u2026' : t;
   const srcName = x => x.pend ? `${x.src || 'New cards'} (waiting on What\u2019s new)` : cut(x.src || 'New cards', 90);
-  const toLine = x => `<span class="pa-to">\u2192 ${esc(x.to)}</span>${x.note ? '<br>' + esc(x.note) : ''}`;
+  const toLine = x => `<span class="pa-to">\u2192 ${esc(x.to)}</span>${x.holdFor ? `<br>Later: ${esc(x.holdFor)}` : ''}${x.note ? '<br>' + esc(x.note) : ''}`;
 
   // ---- the piles to lay out ----
   const piles = groupBy(items, x => pileOf(x.to).pile, pileRank);
@@ -4986,7 +5009,7 @@ function initPutaway() {
     h.innerHTML = `<span><i style="background:${pileFill(pile)}"></i>${esc(pile)} <small class="pr-sub pa-showing"></small></span><span class="cnt"></span>`;
     h.classList.add('pa-grp');
     blk.append(h);
-    if (pile === 'Chocobo Binder') pocketSync = binderSpreads(blk, P, done, save, refreshProg);
+    if (pile === 'Chocobo Binder' && !hold) pocketSync = binderSpreads(blk, P, done, save, refreshProg);
     const subs = groupBy(list, x => pileOf(x.to).rest || '', x => (x.tk || rankOf(x.to)).slice(0, 4).concat([slotOf(x.to)]));
     const parts = [];
     subs.forEach(([rest, sl]) => {
