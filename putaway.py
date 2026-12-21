@@ -586,6 +586,51 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                                "from": old["g"], "to": l, "tk": spots.get(l), "fk": old["k"],
                                "id": f"refile|{name}|{key[1]}|{key[2]}"})
 
+    # ---- the card already sitting next to each one (so you can see where it slots in) ----
+    def sort_key(name):
+        return re.sub(r"[^a-z0-9 ]", "", _front(name))
+
+    arriving = {}                     # (spot, name) -> copies being filed there now
+    for it in items + refile:
+        if it.get("kind") in ("info",):
+            continue
+        k = (it["to"], _front(it["c"]["n"]))
+        arriving[k] = arriving.get(k, 0) + it["q"]
+    wanted = {it["to"] for it in items + refile if not it["to"].startswith(("Deck", "Chocobo Binder", "Leaves", "Precon"))}
+    in_spot = {}                      # spot -> [(sort key, name, key, copies already there)]
+    for name, locs in loc_h.items():
+        for l, (q, key) in locs.items():
+            if l in wanted and q > 0:
+                there = q - arriving.get((l, name), 0)
+                if there > 0:
+                    in_spot.setdefault(l, []).append((sort_key(display_name(key)), display_name(key), key, there))
+    for l in in_spot:
+        in_spot[l].sort()
+    thumbs = {}
+
+    def thumb(nm, key):
+        if key not in thumbs:
+            j = card_json(nm, key[1], key[2], 1)
+            thumbs[key] = [nm, j["s"], j["cn"], j["th"] or j["i"]]
+        return thumbs[key]
+
+    for it in items + refile:
+        lst = in_spot.get(it["to"])
+        if not lst:
+            continue
+        me = sort_key(it["c"]["n"])
+        same = [e for e in lst if e[0] == me]
+        before = [e for e in lst if e[0] < me]
+        after = [e for e in lst if e[0] > me]
+        nb = {}
+        if same:
+            nb["same"] = sum(e[3] for e in same)
+        if before:
+            nb["after"] = thumb(before[-1][1], before[-1][2])     # the card it goes after
+        if after:
+            nb["before"] = thumb(after[0][1], after[0][2])        # the card it goes before
+        it["nb"] = nb
+
     head_time = _git(repo, "log", "-1", "--format=%cI", "--", fname).decode().strip()
     base_msg = _git(repo, "log", "-1", "--format=%s", base_sha).decode().strip()
     out = {"since": since, "base": base_sha[:7], "baseMsg": base_msg, "head": head_sha[:7], "headTime": head_time,

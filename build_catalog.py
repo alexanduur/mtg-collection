@@ -1688,6 +1688,13 @@ PAGE = r"""<!DOCTYPE html>
   .pa-sub { margin: 1rem 0 .4rem; color: var(--gold); font-weight: 700; font-size: 1rem; }
   .pa-find { width: 100%; max-width: 30rem; margin: .3rem 0 .6rem; padding: .6rem .8rem; font-size: 1rem; }
   @media (max-width: 640px) { .pa-pile { font-size: .8rem; } .pa-to { font-size: .95rem; } }
+  .pa-nb { display: grid; gap: .35rem; margin-top: .45rem; }
+  .pa-nbrow small { display: block; color: var(--text-dim); font-size: .75rem; margin-bottom: .1rem; }
+  .pa-nbimg { position: relative; height: 2.6rem; overflow: hidden; border-radius: 6px; border: 1px dashed var(--ink-line); background: #101418; }
+  .pa-nbimg img { width: 100%; display: block; opacity: .55; }
+  .pa-nbimg b { position: absolute; left: .4rem; right: .4rem; bottom: .2rem; font-size: .82rem; line-height: 1.2; color: #fff;
+                text-shadow: 0 1px 3px #000, 0 0 6px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pa-same { font-size: .82rem; color: var(--gold); font-weight: 700; }
   .pa-info { padding: .6rem .8rem; margin: .5rem 0; border-left: 3px solid var(--gold); color: var(--text-dim); font-size: .9rem; }
   .bk-pocket.pa-ch { outline: 3px solid var(--green); outline-offset: 2px; cursor: pointer; }
   .bk-pocket.pa-ch.out { outline-color: var(--red); }
@@ -4803,6 +4810,15 @@ function initPutaway() {
   const pileRank = x => { const r = rankOf(x.to, x.tk); return [r[0], r[1], r[2]]; };
   const pileShort = pile => pile.replace(/^Commons \u00b7 /, 'Commons \u00b7 ').replace(' drawer', '');
 
+  // the card already in that spot that this one slots next to (top of the card, so its name shows)
+  const nbCard = (lbl, c) => `<div class="pa-nbrow"><small>${lbl}</small><div class="pa-nbimg">${c[3] ? `<img loading="lazy" alt="" src="${esc(c[3])}">` : ''}<b>${esc(c[0])}</b></div></div>`;
+  const nbHtml = x => {
+    const nb = x.nb;
+    if (!nb) return '';
+    if (nb.same) return `<div class="pa-nb"><div class="pa-same">Goes with your other ${nb.same} cop${nb.same === 1 ? 'y' : 'ies'} of it</div></div>`;
+    return `<div class="pa-nb">${nb.after ? nbCard('Goes after', nb.after) : '<div class="pa-same">First card in this spot</div>'}`
+      + `${nb.before ? nbCard('and before', nb.before) : '<div class="pa-same">Last card in this spot</div>'}</div>`;
+  };
   // one card to tick, with a big label saying where it goes
   const fig = (x, suf, line, showPile = true) => {
     const c = Object.assign({}, x.c, { q: x.q });
@@ -4815,7 +4831,7 @@ function initPutaway() {
     f.querySelector('.fwrap').insertAdjacentHTML('beforeend', `<span class="pa-check">\u2713</span>${x.q > 1 ? `<span class="pa-q">${x.q}\u00d7</span>` : ''}`
       + (showPile ? `<span class="pa-pile" style="background:${pileFill(pl)}">${esc(pileShort(pl))}</span>` : ''));
     const meta = f.querySelector('.meta');
-    if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route">${line}</span>`);
+    if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route">${line}</span>` + nbHtml(x));
     f.classList.toggle('pa-done', done.has(x.id + suf));
     f.dataset.name = String(x.c.n).toLowerCase();
     return f;
