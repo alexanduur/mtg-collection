@@ -401,25 +401,71 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
     def slot_label(sl):
         return f"Chocobo Binder p.{(sl - 1) // 9 + 1} #{(sl - 1) % 9 + 1}"
 
-    # ---- which batch / change brought each new copy (walk the commits since the start) ----
-    log = _git(repo, "log", "--reverse", "--format=%H%x09%s", f"{base_sha}..HEAD", "--", fname).decode().strip().splitlines()
+    # ---- which batch brought each new copy (walk the commits since the start), so a booster or deck
+    #      you bought stays together as one stack: a Pending batch keeps its batch name; cards added
+    #      straight into Collection are named after that change ----
+    log = _git(repo, "log", "--reverse", "--format=%H%x09%cI%x09%s", f"{base_sha}..HEAD", "--", fname).decode().strip().splitlines()
+
+    def split_counts(wb):
+        coll, pend = {}, {}
+        for sheet, out in (("Collection", coll), ("Pending", pend)):
+            if sheet not in wb.sheetnames:
+                continue
+            for rec in _rows(wb[sheet]):
+                if not rec.get("Card"):
+                    continue
+                try:
+                    q = int(rec.get("Qty"))
+                except (TypeError, ValueError):
+                    q = 1
+                k = (_front(rec["Card"]),) + _pairs(rec.get("Set"), rec.get("Collector #"))[0]
+                e = out.setdefault(k, [0, ""])
+                e[0] += q
+                if sheet == "Pending":
+                    e[1] = str(rec.get("Batch") or "")
+        return coll, pend
+
+    def batch_label(msg, when):
+        m = re.match(r"(?i)add \d+ cards? from (.+)$", msg)
+        if m:
+            return m.group(1).strip()
+        try:
+            from datetime import datetime
+            d = datetime.fromisoformat(when)
+            day = f"{d:%b} {d.day}"
+        except ValueError:
+            day = ""
+        if msg.lower().startswith("add"):
+            return f"Cards added {day}"        # everything added straight in on one day is one stack
+        return f"{msg.split(' (')[0]} ({day})"
+
     src = {}
-    prev = own_b
+    pb = split_counts(wb_base)
+    prev_c, prev_p = pb
     for line in log[-80:]:
-        sha, msg = line.split("\t", 1)
+        sha, when, msg = line.split("\t", 2)
         try:
             wbx = openpyxl.load_workbook(io.BytesIO(_git(repo, "show", f"{sha}:{fname}")), read_only=True, data_only=True)
-            cur = _owned(wbx)
+            cur_c, cur_p = split_counts(wbx)
             wbx.close()
         except Exception:
             continue
-        for k, v in cur.items():
-            if v[0] > prev.get(k, [0])[0] and k not in src:
-                rec = v[1]
-                note = str(rec.get("Notes") or "")
-                m = re.match(r"(?i)\s*(from [^;.]+)", note)
-                src[k] = m.group(1) if m else (str(rec.get("Batch") or msg) if rec.get("_pending") else msg)
-        prev = cur
+        for k, (q, batch) in cur_p.items():            # went onto Pending: that batch
+            if q > prev_p.get(k, [0])[0] and k not in src:
+                src[k] = batch
+        for k, (q, _) in cur_c.items():
+            grew = q - prev_c.get(k, [0])[0]
+            left_pending = prev_p.get(k, [0])[0] - cur_p.get(k, [0])[0]
+            if grew > 0 and k not in src:
+                if left_pending > 0:                     # added from Pending: its batch
+                    src[k] = prev_p[k][1]
+                else:
+                    src[k] = batch_label(msg, when)
+        prev_c, prev_p = cur_c, cur_p
+    by_name_src = {}
+    for k, v in src.items():
+        by_name_src.setdefault(k[0], v)
+    src_of = lambda k: src.get(k) or by_name_src.get(k[0], "") if k else ""
 
     def card_json(name, s, n, q):
         card = bc.resolve(name, s, n, by_key, by_name, by_name_all)
@@ -524,7 +570,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                     "id": f"{kind}|{name}|{key[1]}|{key[2]}|{frm}|{to}",
                     "c": card_json(display_name(key), key[1], key[2], q), "q": q, "from": frm, "to": to,
                     "fk": spots.get(srcx[0]), "tk": spots.get(dst[0]), "kind": kind, "note": note,
-                    "src": src.get(key, "") if kind == "new" else "", "slot": slot, "fslot": fslot,
+                    "src": src_of(key) if kind == "new" else "", "slot": slot, "fslot": fslot,
                     "pend": bool((rec or {}).get("_pending")) and kind == "new",
                 })
     # binder pockets that move with no change in count
