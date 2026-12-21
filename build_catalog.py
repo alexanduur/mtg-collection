@@ -1279,8 +1279,12 @@ PAGE = r"""<!DOCTYPE html>
   .mode.active { color: var(--text); border-color: var(--gold); }
   .mode:hover { color: var(--text); }
 
+  /* the tab list stays at the top while you scroll; the filter bar sits right under it */
+  .modebar { position: sticky; top: 0; z-index: 22; background: rgba(16,20,24,.93); backdrop-filter: blur(8px);
+             padding: .55rem 1.5rem 0; }
+  .modebar .modes { max-width: 1500px; margin: 0 auto; }
   .controls {
-    position: sticky; top: 0; z-index: 20;
+    position: sticky; top: var(--navh, 2.6rem); z-index: 20;
     background: rgba(16,20,24,.93); backdrop-filter: blur(8px);
     border-bottom: 1px solid var(--ink-line); padding: .85rem 1.5rem;
   }
@@ -1405,7 +1409,7 @@ PAGE = r"""<!DOCTYPE html>
   .builder .grid { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); }
   .builder .card:hover .frame { box-shadow: 0 0 0 2px var(--gold); }
   .deckpanel {
-    position: sticky; top: 6rem;
+    position: sticky; top: calc(var(--navh, 2.6rem) + 6rem);
     background: var(--ink-raised); border: 1px solid var(--ink-line); border-radius: 6px;
     padding: 1rem; max-height: calc(100vh - 8rem); overflow-y: auto;
   }
@@ -1804,7 +1808,8 @@ PAGE = r"""<!DOCTYPE html>
   <h1>Card catalog</h1>
   <p class="tally"><b id="shown">0</b> cards shown &middot; <b id="copies">0</b> copies &middot; <b id="value">$0</b> at lowest listed price</p>
   <p class="asof">Card data, images and prices from Scryfall &middot; built __ASOF__</p>
-  <nav class="modes">
+</header>
+<div class="modebar"><nav class="modes">
     <button class="mode active" data-mode="collection" type="button">Collection</button>
     <button class="mode" data-mode="check" type="button">Do I own this?</button>
     <button class="mode" data-mode="decks" type="button">My decks</button>
@@ -1814,8 +1819,7 @@ PAGE = r"""<!DOCTYPE html>
     <button class="mode" data-mode="wants" type="button">Want list</button>
     <button class="mode" data-mode="news" type="button">What's new</button>
     <button class="mode" data-mode="putaway" type="button">Put away</button>
-  </nav>
-</header>
+  </nav></div>
 
 <div class="controls" id="collectionControls">
   <div class="controls-inner">
@@ -2102,6 +2106,10 @@ function setMode(mode) {
   if (mode === 'putaway') initPutaway();
 }
 modeButtons.forEach(b => b.onclick = () => setMode(b.dataset.mode));
+// keep the filter bar just under the sticky tab list
+(() => { const bar = document.querySelector('.modebar'); if (!bar) return;
+  const fit = () => document.documentElement.style.setProperty('--navh', bar.offsetHeight + 'px');
+  fit(); window.addEventListener('resize', fit); })();
 
 /* phones: filters fold away behind a "Filters" button */
 document.querySelectorAll('.filters-btn').forEach(b => b.onclick = () => {
