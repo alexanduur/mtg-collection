@@ -619,6 +619,17 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                                   f"so this one from the binder goes to {label(d['sheet'])}.")
                     it["to"] = to
                     it["id"] += "|topull"
+    # cards coming out of a precon: their place in the deck list, so you can go through the stack in order
+    for d in decks_base:
+        if not bc.is_precon(d):
+            continue
+        frm = f"Precon \u00b7 {d['sheet']}"
+        order_in = {}
+        for i, c in enumerate((d.get("main") or []) + (d.get("side") or []), 1):
+            order_in.setdefault(_front(c["n"]), i)
+        for it in items:
+            if it["from"] == frm:
+                it["ord"] = order_in.get(_front(it["c"]["n"]))
     precon_notes = [{"sheet": sh, "q": sum(v.get(f"Precon \u00b7 {sh}", [0])[0] for v in loc_h.values())}
                     for sh in new_precons]
 

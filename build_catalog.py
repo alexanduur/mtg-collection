@@ -1699,6 +1699,7 @@ PAGE = r"""<!DOCTYPE html>
                 text-shadow: 0 1px 3px #000, 0 0 6px #000; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pa-same { font-size: .82rem; color: var(--gold); font-weight: 700; }
   .pa-pilehd { font-size: .8rem; font-weight: 800; color: var(--text); text-transform: uppercase; letter-spacing: .03em; }
+  .pa-ord { display: inline-block; font-weight: 800; color: #101418; background: var(--gold); border-radius: 6px; padding: 0 .4rem; margin-bottom: .2rem; }
   .pa-info { padding: .6rem .8rem; margin: .5rem 0; border-left: 3px solid var(--gold); color: var(--text-dim); font-size: .9rem; }
   .bk-pocket.pa-ch { outline: 3px solid var(--green); outline-offset: 2px; cursor: pointer; }
   .bk-pocket.pa-ch.out { outline-color: var(--red); }
@@ -4861,7 +4862,11 @@ function initPutaway() {
     h.dataset.ids = list.map(x => x.id).join('\n'); h.dataset.suf = suf;
     h.innerHTML = `<span>${opts.html || esc(title)}</span><span class="cnt"></span>`;
     const g = document.createElement('div'); g.className = 'grid small';
-    list.sort(opts.sort || ((a, b) => String(a.c.n).localeCompare(String(b.c.n)))).forEach(x => g.append(fig(x, suf, line(x), opts.showPile !== false, opts.mode || 'box')));
+    // cards from a precon you're taking apart: in the order they sit in the deck, numbered
+    const inDeckOrder = list.length && list.every(x => x.ord);
+    list.sort(inDeckOrder ? ((a, b) => a.ord - b.ord) : (opts.sort || ((a, b) => String(a.c.n).localeCompare(String(b.c.n)))))
+      .forEach(x => g.append(fig(x, suf, (inDeckOrder ? `<span class="pa-ord">#${x.ord} in the deck</span>` : '') + line(x), opts.showPile !== false, opts.mode || 'box')));
+    if (inDeckOrder) h.querySelector('span').insertAdjacentHTML('beforeend', ' <small class="pr-sub">\u00b7 in the order of the deck list</small>');
     (opts.into || body).append(h, g);
     return g;
   };
