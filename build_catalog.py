@@ -4857,8 +4857,8 @@ function initPutaway() {
     const nb = x.nb;
     if (!nb) return '';
     if (nb.same) return `<div class="pa-nb"><div class="pa-same">Goes with your other ${nb.same} cop${nb.same === 1 ? 'y' : 'ies'} of it</div></div>`;
-    return `<div class="pa-nb">${nb.after ? nbCard('Goes after', nb.after) : '<div class="pa-same">First card in this spot</div>'}`
-      + `${nb.before ? nbCard('and before', nb.before) : '<div class="pa-same">Last card in this spot</div>'}</div>`;
+    return `<div class="pa-nb">${nb.after ? nbCard('Goes right behind', nb.after) : '<div class="pa-same">Goes at the very front of this spot</div>'}`
+      + `${nb.before ? nbCard('and in front of', nb.before) : '<div class="pa-same">Goes at the very back of this spot</div>'}</div>`;
   };
   // one card to tick, with a big label saying where it goes
   const pileFigs = [];   // cards in steps 1-2: they show where they go in the pile on the couch
@@ -4976,8 +4976,8 @@ function initPutaway() {
         const before = (a, b) => rr(a) - rr(b) || k(b.n).localeCompare(k(a.n));   // < 0: a sits in front of b
         same.sort(before);
         const prev = same.filter(x => before(x, c) < 0).pop(), next = same.find(x => before(x, c) > 0);
-        nb = `<div class="pa-nb">${prev ? nbCard('Goes after', [prev.n, prev.s, prev.cn, prev.th || prev.i]) : '<div class="pa-same">First card in this spot</div>'}`
-          + `${next ? nbCard('and before', [next.n, next.s, next.cn, next.th || next.i]) : ''}</div>`;
+        nb = `<div class="pa-nb">${prev ? nbCard('Goes right behind', [prev.n, prev.s, prev.cn, prev.th || prev.i]) : '<div class="pa-same">Goes at the very front of this spot</div>'}`
+          + `${next ? nbCard('and in front of', [next.n, next.s, next.cn, next.th || next.i]) : ''}</div>`;
       }
       if (meta) meta.insertAdjacentHTML('beforeend', `<span class="pa-route"><span class="pa-to">\u2192 ${esc(where)}</span>${c.dk && c.dk.length ? 'In deck: ' + esc(c.dk.join(', ')) : ''}</span>` + nb);
       g.append(f);
