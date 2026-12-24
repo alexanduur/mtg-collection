@@ -4690,6 +4690,10 @@ async function initNews() {
   if (!ch.entries.length) { if (!PENDING.length) body.innerHTML = '<div class="empty"><b>No changes yet.</b>Each time Claude updates the collection, the change shows up here.</div>'; return; }
   el('nBlurb').textContent = (PENDING.length ? 'New cards waiting for your check are at the top. ' : '') + 'Every change to the collection, newest first. Cards that were added show their picture; tap one for details.';
   const byName = new Map(BCARDS.map(c => [c.n, c]));
+  // the exact printing that was added (BCARDS has one entry per card name, showing another printing's art and foil state)
+  const pkey = (n, s, cn) => `${n}|${String(s || '').trim().toUpperCase()}|${String(cn || '').trim().replace(/^0+(?=.)/, '').toLowerCase()}`;
+  const byPrint = new Map();
+  CARDS.forEach(c => [[c.s, c.cn], ...(c.pr || [])].forEach(([s, cn]) => { const k = pkey(c.n, s, cn); if (!byPrint.has(k)) byPrint.set(k, c); }));
   // back-to-back edits to the same deck (or other "Name: ..." changes) on the same day with no
   // card count changes are shown as one entry: the name once, the changes listed under it
   const dayOf = d => new Date(d).toDateString();
@@ -4725,7 +4729,7 @@ async function initNews() {
     if ((e.added || []).length) {
       const g = document.createElement('div'); g.className = 'grid small';
       e.added.forEach(([n, set, num, q]) => {
-        const c = byName.get(n) || { n, s: set, cn: num, q, i: '', th: '', t: '', r: '' };
+        const c = byPrint.get(pkey(n, set, num)) || byName.get(n) || { n, s: set, cn: num, q, i: '', th: '', t: '', r: '' };
         const fig = cardFigure(Object.assign({}, c, { s: set || c.s, cn: num || c.cn }), { qtyBadge: false, small: true, onClick: () => openDetail(c) });
         const b = document.createElement('span'); b.className = 'n-plus'; b.textContent = '+' + q;
         fig.querySelector('.fwrap').append(b);
