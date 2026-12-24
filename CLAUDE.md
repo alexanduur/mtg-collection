@@ -27,6 +27,10 @@ the card in hand. He fixes counts (- / +) or picks the right printing / card ("W
 workflow (add_pending.py) adds the cards to Collection (one row per printing, adding to an existing
 printing's count, "Other printing owned" / "Foil: SET NUM" notes), removes the batch from Pending,
 stretches the Summary formulas and rebuilds. 10 cards or fewer still go straight into Collection.
+Exception (owner, Dec 23 2026): a sealed precon's list is fixed, so it skips Pending. Match it to the official
+decklist, make its deck tab, and add it straight into Collection (basics only in the deck tab; run add_pending.py
+with a "- add: QTY Name [SET NUM] foil" list to get the usual notes, Summary and Want List handling). Still tell
+him about anything uncertain, e.g. a printing he may already have on file from the same box.
 
 ## Want List
 The "Want List" sheet (Card | Set | Collector # | Foil | Target price | Notes | Added) feeds the
