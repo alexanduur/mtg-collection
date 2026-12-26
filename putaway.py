@@ -676,6 +676,10 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
     # ---- re-filing for the new layout (MSH section, companion cards with their set) ----
     refile = []
     filing_now = dict(held)
+    # copies filed in earlier rounds went straight to their new spot (state file "refiled": "spot|name" -> copies)
+    for k, q in (state.get("refiled") or {}).items():
+        spot, name = k.rsplit("|", 1)
+        filing_now[(spot, name)] = filing_now.get((spot, name), 0) + q
     for it in items:
         k = (it["to"], _front(it["c"]["n"]))
         filing_now[k] = filing_now.get(k, 0) + it["q"]
