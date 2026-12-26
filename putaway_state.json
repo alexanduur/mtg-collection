@@ -1,5 +1,24 @@
 {
   "since": "2026-12-18T18:20:00-05:00",
   "refile_done": false,
-  "note": "The Put away tab lists every change made after 'since'. The website's 'Everything is put away' button moves it forward (putaway.yml); 'Re-filing is done' sets refile_done."
+  "note": "The Put away tab lists every change made after 'since'. The website's 'Everything is put away' button moves it forward (putaway.yml); 'Re-filing is done' sets refile_done.",
+  "binder_later": [
+    "CMR 197",
+    "CMR 630",
+    "CMR 555",
+    "CMR 63",
+    "ACR 129",
+    "CMR 84",
+    "CMR 643",
+    "EVE 66",
+    "J25 52",
+    "EMA 176",
+    "J25 24",
+    "CMR 10",
+    "EMA 13",
+    "ACR 87",
+    "CMR 540",
+    "EMA 234",
+    "FIN 248"
+  ]
 }

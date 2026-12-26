@@ -108,3 +108,5 @@ swaps, binder pockets, cards traded away), worked out from the git history of th
 "Everything is put away" on the site opens an issue "Put away: done" and putaway.yml moves "since"
 forward; "Re-filing is done" sets "refile_done" (hides the one-off list of cards that move because the
 layout rules changed). Pull before editing putaway_state.json.
+`putaway_state.json` "binder_later" lists new printings ("SET NUM") that qualify for the binder but have no
+pocket yet; the tab keeps them in the Binder later stack. Remove an entry once its pocket is on the binder sheet.

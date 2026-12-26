@@ -138,6 +138,8 @@ def storage_spot(rec, order, rules="new"):
 # ----------------------------------------------------------------------------
 
 STATE_FILE = "putaway_state.json"
+BASICS = {"plains", "island", "swamp", "mountain", "forest", "wastes"}
+BINDER_LATER = "Binder later (on hold)"      # same label as HOLD_TO in build_catalog.py
 
 
 def _git(repo, *args):
@@ -271,6 +273,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
     except (OSError, ValueError):
         return None
     since = state.get("since")
+    binder_later = set(state.get("binder_later") or [])
     try:
         base_sha = _git(repo, "log", "-1", f"--before={since}", "--format=%H", "--", fname).decode().strip()
         head_sha = _git(repo, "log", "-1", "--format=%H", "--", fname).decode().strip()
@@ -306,8 +309,8 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
             if not kept(d):
                 continue
             for c in (d.get("main") or []) + (d.get("side") or []):
-                if c.get("noset"):
-                    continue
+                if c.get("noset") or _front(c["n"]) in BASICS:
+                    continue              # basic lands aren't tracked, even when a tab gives their printing
                 s, n = _pairs(c.get("s"), c.get("cn"))[0]
                 key, name, q = (_front(c["n"]), s, n), _front(c["n"]), int(c.get("q") or 1)
                 if bc.is_precon(d):
@@ -521,7 +524,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
             return 2
         return 3
 
-    items = []
+    items, held = [], {}              # held: copies waiting for the binder, by the box spot they skip
     for name in sorted(set(loc_b) | set(loc_h) | set(tot_b) | set(tot_h)):
         b, h = loc_b.get(name, {}), loc_h.get(name, {})
         sources, dests = [], []
@@ -602,10 +605,17 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                     note = ("The records now say a deck uses the other precon's copy. "
                             "Only move it if the card is in the wrong deck box.")
                 rec = rows_h.get(key) or rows_b.get(key)
+                # new cards that qualify for the binder but have no pocket yet (state file "binder_later"):
+                # they wait in the Binder later stack instead of going into a box
+                if kind == "new" and f"{key[1]} {key[2]}" in binder_later and to.startswith(("Box", "Commons")):
+                    held[(to, name)] = held.get((to, name), 0) + q
+                    to = BINDER_LATER
+                    note = (f"Joins your other copy: {slot_label(first_slot_h[name])}" if name in first_slot_h
+                            else "Goes in the binder; its pocket isn't picked yet")
                 items.append({
                     "id": f"{kind}|{name}|{key[1]}|{key[2]}|{frm}|{to}",
                     "c": card_json(display_name(key), key[1], key[2], q), "q": q, "from": frm, "to": to,
-                    "fk": spot_k(srcx[0], key), "tk": spot_k(dst[0], key), "kind": kind, "note": note,
+                    "fk": spot_k(srcx[0], key), "tk": None if to == BINDER_LATER else spot_k(dst[0], key), "kind": kind, "note": note,
                     "src": src_of(key) if kind == "new" else "", "slot": slot, "fslot": fslot,
                     "pend": bool((rec or {}).get("_pending")) and kind == "new",
                 })
@@ -665,7 +675,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
 
     # ---- re-filing for the new layout (MSH section, companion cards with their set) ----
     refile = []
-    filing_now = {}
+    filing_now = dict(held)
     for it in items:
         k = (it["to"], _front(it["c"]["n"]))
         filing_now[k] = filing_now.get(k, 0) + it["q"]
