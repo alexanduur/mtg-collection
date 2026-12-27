@@ -996,9 +996,13 @@ def load_binder(wb, by_key, by_name, by_name_all, decks=None, collection=None):
                         dk[lb] = dk.get(lb, 0) + q_
                 if dk:
                     j["dk"] = list(dk)    # deck tabs this card is listed in
-                    # in two or more built decks but not enough copies for each: one copy is shared
-                    if len(dk) > 1 and owned_names.get(front, 0) < sum(dk.values()):
+                    # in two or more built decks but this pocket has too few copies for each: they share
+                    # (copies in a sealed precon don't count: Counterspell DSC 114 sits in Jump Scare)
+                    if len(dk) > 1 and qty < sum(dk.values()):
                         j["sh"] = 1
+                    # copies that stay in the pocket while the decks are together
+                    if qty > sum(dk.values()):
+                        j["st"] = qty - sum(dk.values())
                 cidx[key] = len(cards)
                 cards.append(j)
             idx = cidx[key]
@@ -1807,6 +1811,7 @@ PAGE = r"""<!DOCTYPE html>
               font: 700 .74rem/1.25 system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
   .bk-decks small { display: block; color: var(--text-dim); font-weight: 600; font-size: .62rem;
                     letter-spacing: .05em; text-transform: uppercase; }
+  .bk-decks .bk-stay { color: #9fd6a8; margin-top: .15rem; }
   .bk-decks.shared { border-color: #e8893a; color: #f0a35e; }
   .bk-decks.shared small { color: #f0a35e; }
   body.bk-hide-decks .bk-decks { display: none; }
@@ -2263,7 +2268,7 @@ function openDetail(c, opts) {
         <dt>Copies</dt><dd>${copiesText(c)}</dd>
         <dt>Price</dt><dd>${c.p ? '$' + c.p.toFixed(2) + ' each' : 'not listed'}</dd>
         ${c.fo ? `<dt>Foil</dt><dd>${c.fo === c.q ? (c.q > 1 ? 'all ' + c.q + ' copies' : 'yes') : c.fo + ' of ' + c.q + ' copies'}</dd>` : ''}
-        ${c.dk && c.dk.length ? `<dt>In decks</dt><dd>${esc(c.dk.join(', '))}${c.sh ? ' \u2014 one copy, shared' : (c.dk.length > 1 ? ' \u2014 a separate copy in each' : '')}</dd>` : ''}
+        ${c.dk && c.dk.length ? `<dt>In decks</dt><dd>${esc(c.dk.join(', '))}${c.sh ? ` \u2014 ${c.q === 1 ? 'one copy' : c.q + ' copies'}, shared` : (c.dk.length > 1 ? ' \u2014 a separate copy in each' : '')}${c.st ? ` (${c.st} still in the binder)` : ''}</dd>` : ''}
         <dt>Legal in</dt><dd>${[c.std && 'Standard', c.mod && 'Modern'].filter(Boolean).join(', ') || 'neither Standard nor Modern'}</dd>
       </dl>
       <div id="sheetActs"></div>
@@ -5231,9 +5236,9 @@ function bkPocket(idx) {
     // a sideboard copy ("Side: Arahbo") reads SIDE over the deck name, like IN DECK does
     const allSide = c.dk.every(x => /^Side: /.test(x));
     const names = allSide ? c.dk.map(x => x.replace(/^Side: /, '')) : c.dk;
-    const head = allSide ? 'Side' : (c.sh ? 'Shared \u00b7 1 copy' : (c.dk.length > 1 ? 'In decks \u00b7 copy each' : 'In deck'));
-    t.innerHTML = `<small>${head}</small>${names.map(esc).join(c.sh ? ' + ' : '<br>')}`;
-    d.title = c.sh ? `${c.n} \u2014 one copy shared by ${c.dk.join(' and ')}`
+    const head = allSide ? 'Side' : (c.sh ? `Shared \u00b7 ${c.q === 1 ? '1 copy' : c.q + ' copies'}` : (c.dk.length > 1 ? 'In decks \u00b7 copy each' : 'In deck'));
+    t.innerHTML = `<small>${head}</small>${names.map(esc).join(c.sh ? ' + ' : '<br>')}` + (c.st ? `<small class="bk-stay">${c.st} still in this pocket</small>` : '');
+    d.title = c.sh ? `${c.n} \u2014 ${c.q === 1 ? 'one copy' : c.q + ' copies'} shared by ${c.dk.join(' and ')}`
                    : `${c.n} \u2014 in ${c.dk.join(', ')}${c.dk.length > 1 ? ' (a copy in each)' : ''}`;
     d.append(t);
   }
