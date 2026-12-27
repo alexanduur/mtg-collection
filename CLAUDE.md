@@ -112,3 +112,5 @@ forward; "Re-filing is done" sets "refile_done" (hides the one-off list of cards
 layout rules changed). Pull before editing putaway_state.json.
 `putaway_state.json` "binder_later" lists new printings ("SET NUM") that qualify for the binder but have no
 pocket yet; the tab keeps them in the Binder later stack. Remove an entry once its pocket is on the binder sheet.
+The Chocobo Binder was re-sorted A-Z by OFFICIAL card name on Dec 27 2026 (owner's choice: Scotty files as Arcum
+Dagsson). After a full re-sort set "binder_resort" to the time, so pocket-to-pocket moves aren't listed one by one.

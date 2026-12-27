@@ -680,6 +680,11 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                        "was": card_json(b[1], b[2], b[3], b[4]) if b else None,
                        "now": card_json(h[1], h[2], h[3], h[4]) if h else None}
 
+    # a full binder re-sort (state file "binder_resort": when) is refilled page by page from the binder map,
+    # so cards that only change pocket aren't listed one by one in that round
+    if str(state.get("binder_resort") or "") > str(since):
+        items = [i for i in items if not (i["from"].startswith("Chocobo Binder") and i["to"].startswith("Chocobo Binder"))]
+
     # ---- re-filing for the new layout (MSH section, companion cards with their set) ----
     refile = []
     filing_now = dict(held)
