@@ -739,6 +739,29 @@ def deck_index(decks):
     return idx
 
 
+def box_copies_in_decks(decks):
+    """{front name: [(deck label, SET, number, copies)]} for built-deck copies marked as pulled from the boxes.
+    Such a card may have been given a binder pocket later (Professional Face-Breaker): see load_binder."""
+    out = {}
+    for d in decks or []:
+        if is_precon(d) or not is_formed(d):
+            continue
+        label = deck_label(d.get("sheet") or d.get("name"))
+        for part in ("main", "side"):
+            for c in d.get(part) or []:
+                pf = str(c.get("pulled") or "").split(" \u00b7 ")[0].strip().lower()
+                if not pf.startswith(("boxes", "loose")):
+                    continue
+                key = str(c.get("n") or c.get("name") or "").split(" // ")[0].strip().lower()
+                try:
+                    q = int(c.get("q") or c.get("qty") or 1)
+                except (TypeError, ValueError):
+                    q = 1
+                out.setdefault(key, []).append((label if part == "main" else f"Side: {label}",
+                                                str(c.get("s") or "").upper(), normalise_num(str(c.get("cn") or "")), q))
+    return out
+
+
 def owned_by_name(collection):
     """{front-face name, lowercased: copies owned} from the Collection sheet."""
     out = {}
@@ -920,6 +943,7 @@ def load_binder(wb, by_key, by_name, by_name_all, decks=None, collection=None):
     ix = {h: i for i, h in enumerate(header)}
     in_decks = deck_index(decks)
     owned_names = owned_by_name(collection)
+    box_decks, owned_print = box_copies_in_decks(decks), owned_by_printing(collection)
     foils = foil_printings(collection)
 
     cards, cidx, slots = [], {}, {}
@@ -964,7 +988,12 @@ def load_binder(wb, by_key, by_name, by_name_all, decks=None, collection=None):
                 if fo:
                     j["fo"] = min(fo, qty)
                 front = name.split(" // ")[0].strip().lower()
-                dk = in_decks.get(front)
+                dk = dict(in_decks.get(front) or {})
+                # the deck's copy came from the boxes, but every copy of that printing belongs to this pocket now
+                for lb, s_, n_, q_ in box_decks.get(front, []):
+                    have = owned_print.get((s_, n_), 0)
+                    if have and (s_, n_) in [(a.upper(), normalise_num(b)) for a, b in pairs] and have <= qty:
+                        dk[lb] = dk.get(lb, 0) + q_
                 if dk:
                     j["dk"] = list(dk)    # deck tabs this card is listed in
                     # in two or more built decks but not enough copies for each: one copy is shared
@@ -2383,6 +2412,7 @@ const byRarity = (a, b) => {
 fillSelect(el('rarity'), [...new Set(CARDS.map(c => c.r))].filter(Boolean).sort(byRarity));
 fillSelect(el('set'),    [...new Set(CARDS.map(c => c.s))].filter(Boolean).sort());
 fillSelect(el('phys'),   [...SECTION_ORDER, 'Other', 'Lands', 'Colorless']);
+[...el('phys').options].forEach(o => { if (o.value === 'MSH') o.textContent = 'Marvel (MSH / MSC / MAR)'; });
 
 /* ---- smart search ----
    - every word must match somewhere (name, type line or rules text), in any order
@@ -2914,7 +2944,7 @@ function renderDeck(deck) {
   body.appendChild(gb);
   if (groupMode === 'where') {
     const n = document.createElement('p'); n.className = 'pr-sub';
-    n.textContent = 'In your storage order: Box 1 (Red, Blue, Green, White, Black columns, front to back by set section, newest set first and Other last); Box 2 (Multi/Hybrid, Colorless, Lands, Casual); the commons drawers; then the Chocobo Binder by page and the precons. Commander and companion included.';
+    n.textContent = 'In your storage order: Box 1 (Red, Blue, Green, White, Black columns, front to back by set section, newest set first and Other last); Box 2 (Multi/Hybrid, Colorless, Lands); the commons drawers; then the Chocobo Binder by page and the precons. Commander and companion included.';
     body.appendChild(n);
   }
 

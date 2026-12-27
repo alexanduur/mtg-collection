@@ -7,9 +7,11 @@ Storage (photos, Dec 20 2026):
           rares and uncommons sit together in a section.
   Box 2   Multi/Hybrid (set sections like Box 1), Colorless and Lands (uncommons and up, then a
           Common divider), and the precon deck boxes. (The Casual section was dropped Dec 21 2026:
-          casual-only cards file like any other card; casual commons go in the non-Standard drawer.)
+          casual-only cards file like any other card.)
   Commons drawers: Green, White, Black, Blue, Red, Multi/Hybrid (each with set sections, newest
-          first), then Modern non-Standard, Other (Standard) and Star Trek (all colours).
+          first), the Other box (commons from sets without a section, by colour) and Star Trek (all
+          colours). Multi/Hybrid Other commons sit at the back of the Multi/Hybrid drawer. Dec 26
+          2026: commons are no longer split into Standard and Modern non-Standard.
   A set's companion / Commander cards file in that set's section (TRC with Star Trek, FIC with
   FIN, MSC with MSH...), whatever their legality.
 
@@ -27,7 +29,7 @@ import subprocess
 SECTION_ALIAS = {
     "TRC": "TRK",
     "FIC": "FIN", "FCA": "FIN",
-    "MSC": "MSH",
+    "MSC": "MSH", "MAR": "MSH",
     "TLE": "TLA",
     "SOA": "SOS", "SOC": "SOS",
     "ECC": "ECL", "FRC": "FRA", "HOC": "HOB", "TMC": "TMT", "SPE": "SPM", "EOC": "EOE", "FDC": "FDN",
@@ -39,7 +41,7 @@ SECTION_NAME = {"TRK": "Star Trek", "FRA": "Reality Fracture", "HOB": "Hobbit", 
 BOX1 = ["Red", "Blue", "Green", "White", "Black"]
 CASUAL_ORDER = ["Red", "Blue", "Green", "White", "Black", "Multi/Hybrid", "Colorless", "Lands"]
 DRAWERS = ["Green", "White", "Black", "Blue", "Red", "Multi/Hybrid",
-           "Modern non-Standard", "Other (Standard)", "Star Trek"]
+           "Modern non-Standard (gone)", "Other box", "Star Trek"]
 # order inside a box section, top of the pile / front to back: mythics, then rares, then uncommons
 # (each Z -> A), the same way he enters cards; commons are kept apart
 RARITY_IX = {"M": 0, "R": 1, "U": 2, "C": 3, "S": 1, "B": 1}
@@ -104,7 +106,7 @@ def storage_spot(rec, order, rules="new"):
         return {"g": f"Box 2 \u00b7 Casual \u00b7 {sub}", "k": [1, 3, CASUAL_ORDER.index(sub), ri], "t": RARITY_WORD[rar]}
 
     # Dec 21 2026: the Casual section is gone; casual-only cards file like any other card
-    # (lands -> Lands, colorless -> Colorless, the rest -> their set's section or Other; commons -> non-Standard)
+    # (lands -> Lands, colorless -> Colorless, the rest -> their set's section or Other)
     no_casual = rules == "new"
     if is_land:
         if casual and not no_casual:
@@ -125,6 +127,11 @@ def storage_spot(rec, order, rules="new"):
         if sec != "Other" and not (rules == "old" and legal == "modern"):
             d = DRAWERS.index(col)
             return {"g": f"Commons \u00b7 {col} drawer \u00b7 {sname}", "k": [2, d, si, 0], "t": ""}
+        if rules == "new":
+            # Dec 26 2026: one Other box for the five colours, whatever the format; gold / hybrid stay in their drawer
+            if col == "Multi/Hybrid":
+                return {"g": f"Commons \u00b7 {col} drawer \u00b7 {sname}", "k": [2, DRAWERS.index(col), si, 0], "t": ""}
+            return {"g": f"Commons \u00b7 Other box \u00b7 {col}", "k": [2, 7, BOX1.index(col), 0], "t": ""}
         if legal in ("modern", "casual"):
             return {"g": "Commons \u00b7 Modern non-Standard drawer", "k": [2, 6, 0, CASUAL_ORDER.index(col)], "t": col}
         return {"g": "Commons \u00b7 Other (Standard) drawer", "k": [2, 7, 0, CASUAL_ORDER.index(col)], "t": col}
@@ -694,6 +701,10 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                     continue
                 old = storage_spot(rec, order, "old")
                 if old["g"] == l:
+                    continue
+                # the two old "other commons" drawers were merged in one go, so they aren't listed card by card
+                if old["g"].startswith(("Commons \u00b7 Modern non-Standard", "Commons \u00b7 Other (Standard)")) \
+                        and (l.startswith("Commons \u00b7 Other box") or l.endswith("drawer \u00b7 Other")):
                     continue
                 refile.append({"c": card_json(rec["Card"], key[1], key[2], q), "q": q,
                                "from": old["g"], "to": l, "tk": storage_spot(rec, order)["k"], "fk": old["k"],

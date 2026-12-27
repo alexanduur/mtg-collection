@@ -97,11 +97,13 @@ card's exact spot (`storage_spot`), used by the Put away tab and the deck "Where
   first (Star Trek at the front), Other at the back; mythics, then rares, then uncommons, each Z -> A by name.
 - Box 2: Multi/Hybrid (set sections like Box 1), Colorless and Lands (uncommons+, then a Common
   divider), precon deck boxes behind. No Casual section (dropped Dec 21 2026): casual-only cards file
-  like any other card, and casual-only commons go in the Modern non-Standard drawer. Temur Roar and Witherbloom Pestilence sit at the back of Box 1.
+  like any other card. Temur Roar and Witherbloom Pestilence sit at the back of Box 1.
 - Commons drawers: Green, White, Black, Blue, Red, Multi/Hybrid (set sections inside, newest first;
-  MSH is a section in each), Modern non-Standard, Other (Standard), Star Trek (all colours).
+  MSH is a section in each) and Star Trek (all colours). Commons from sets without a section go in the
+  Other box, by colour (Red, Blue, Green, White, Black), each Z -> A; gold / hybrid ones go at the back of the
+  Multi/Hybrid drawer. Commons are NOT split into Standard and Modern non-Standard any more (Dec 26 2026).
 - A set's companion / Commander / bonus cards file in that set's section whatever their legality
-  (TRC with Star Trek, FIC/FCA with FIN, MSC with MSH, SOC/SOA with SOS, TLE with TLA, ...): see
+  (TRC with Star Trek, FIC/FCA with FIN, MSC and MAR with MSH, SOC/SOA with SOS, TLE with TLA, ...): see
   SECTION_ALIAS. New set sections go in PHYS_SECTIONS (build_catalog.py); the order comes from release dates.
 The Put away tab lists every physical move since `putaway_state.json` "since" (cards added, deck
 swaps, binder pockets, cards traded away), worked out from the git history of the workbook.
