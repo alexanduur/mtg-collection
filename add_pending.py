@@ -94,6 +94,16 @@ def main():
         print("The Collection sheet's columns aren't what this script expects, so nothing changed. Ask Claude.")
         return 1
 
+    # colours already set on the Pending sheet win (e.g. a double-faced card filed by its front face)
+    pend_col = {}
+    if PENDING in wb.sheetnames:
+        prow = list(wb[PENDING].iter_rows(values_only=True))
+        pix = {h: i for i, h in enumerate(prow[0])} if prow else {}
+        if all(h in pix for h in ("Batch", "Color", "Mana", "Set", "Collector #")):
+            for r in prow[1:]:
+                if str(r[pix["Batch"]] or "").strip() == batch.strip() and r[pix["Color"]]:
+                    pend_col[(str(r[pix["Set"]]).upper(), str(r[pix["Collector #"]]))] = (r[pix["Color"]], r[pix["Mana"]])
+
     problems, done = [], []
     by_key_name = {}
     adds.sort(key=lambda a: a["foil"])      # plain copies first, so a foil added on top can say how many are foil
@@ -132,7 +142,7 @@ def main():
             notes.append(foil_note)
         if others:
             notes.append(("Other printing owned: " if len(others) == 1 else "Other printings owned: ") + ", ".join(others))
-        colour, mana = colour_of(ref.get("mana"), ref.get("ci"))
+        colour, mana = pend_col.get((a["set"], a["num"])) or colour_of(ref.get("mana"), ref.get("ci"))
         legality = "Standard" if ref.get("std") == "Y" else ("Modern" if ref.get("mod") == "Y" else "Casual")
         values = {"Color": colour, "Mana": mana, "Rarity": (ref.get("rarity") or "")[:1].upper(), "Card": name,
                   "Set": a["set"], "Qty": a["qty"], "Legality": legality, "Notes": ". ".join(notes) or None,
