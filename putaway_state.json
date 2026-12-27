@@ -21,7 +21,9 @@
     "EMA 234",
     "FIN 248",
     "MSH 193",
-    "MSC 732"
+    "MSC 732",
+    "MSH 255",
+    "MSH 244"
   ],
   "refiled": {
     "Box 1 \u00b7 Green \u00b7 Final Fantasy|summoning materia": 1,
