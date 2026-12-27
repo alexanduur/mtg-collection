@@ -4774,9 +4774,9 @@ function initPutaway() {
 
   // Binder on hold (until the Marvel cards are in): cards for a NEW pocket wait in a "binder later" stack, and
   // cards a new card would push out stay in the binder for now. Copies joining a pocket that's already there go in.
-  const HOLD_KEY = 'putawayBinderHold';
-  let hold = true;
-  try { hold = localStorage.getItem(HOLD_KEY) !== 'off'; } catch (e) {}
+  const HOLD_KEY = 'putawayBinderHold2';
+  let hold = false;     // off by default since Dec 26 2026: the Marvel cards are in and every card has its pocket
+  try { hold = localStorage.getItem(HOLD_KEY) === 'on'; } catch (e) {}
   const pk = sl => (P.pockets || {})[sl];
   const isNewPocket = x => /^Chocobo Binder/.test(x.to) && x.slot && pk(x.slot) && ['in', 'swap'].includes(pk(x.slot).kind);
   const isPushedOut = x => /^Chocobo Binder/.test(x.from) && x.fslot && pk(x.fslot) && ['out', 'swap'].includes(pk(x.fslot).kind)
