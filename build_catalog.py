@@ -4475,7 +4475,7 @@ async function initWants() {
 }
 
 /* ---- pending batches: new cards to check before they go into the collection ---- */
-const PEND_COLORS = ['White', 'Blue', 'Black', 'Red', 'Green', 'Multicolor', 'Multicolor Hybrid', 'Colorless'];
+const PEND_COLORS = ['White', 'Blue', 'Black', 'Red', 'Green', 'Multi/Hybrid', 'Colorless'];
 const PEND_RANK = { M: 0, R: 1, U: 2, C: 3 };
 const pendRank = c => { const k = String(c.rl || c.r || '').trim().charAt(0).toUpperCase(); return k in PEND_RANK ? PEND_RANK[k] : 4; };
 const pendStoreKey = b => 'pending:' + b.b;
@@ -4517,7 +4517,9 @@ function pendingBatch(b) {
     }
     box.append(tools);
     PEND_COLORS.forEach(col => {
-      const list = all.filter(x => (x.c.c || 'Colorless') === col || (col === 'Colorless' && !PEND_COLORS.includes(x.c.c)));
+      // gold and hybrid cards share one row in the box, so they are one group here too
+      const grp = x => /^Multi/i.test(x.c.c || '') ? 'Multi/Hybrid' : (x.c.c || 'Colorless');
+      const list = all.filter(x => grp(x) === col || (col === 'Colorless' && !PEND_COLORS.includes(grp(x))));
       if (!list.length) return;
       list.sort((x, y) => pendRank(x.c) - pendRank(y.c) || (desc ? y.c.n.localeCompare(x.c.n) : x.c.n.localeCompare(y.c.n)));
       const h = document.createElement('div'); h.className = 'pend-group';
