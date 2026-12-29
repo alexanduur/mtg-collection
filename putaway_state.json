@@ -2,7 +2,7 @@
   "since": "2026-12-21T12:00:00-05:00",
   "refile_done": false,
   "note": "The Put away tab lists every change made after 'since'. The website's 'Everything is put away' button moves it forward (putaway.yml); 'Re-filing is done' sets refile_done.",
-  "binder_later": ["FIC 442", "FIC 443", "FIC 444", "FIC 445", "FIC 446", "FIC 447", "DFT 354", "WAR 68", "FIN 210", "EOE 15", "MH3 237", "BNG 5", "M21 180", "CMM 347", "NEO 26", "DOM 172", "DST 6"],
+  "binder_later": ["FIC 442", "FIC 443", "FIC 444", "FIC 445", "FIC 446", "FIC 447", "DFT 354", "WAR 68", "FIN 210", "EOE 15", "MH3 237", "BNG 5", "M21 180", "CMM 347", "NEO 26", "DOM 172", "DST 6", "C17 44"],
   "refiled": {
     "Box 1 \u00b7 Green \u00b7 Final Fantasy|summoning materia": 1,
     "Box 1 \u00b7 Green \u00b7 Foundations|arachnogenesis": 1,
