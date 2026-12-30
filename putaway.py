@@ -28,7 +28,7 @@ import subprocess
 # set code -> the box section it files in (companion / Commander / bonus sets file with their main set)
 SECTION_ALIAS = {
     "TRC": "TRK",
-    "FIC": "FIN", "FCA": "FIN",
+    "FIC": "FIN", "FCA": "FIN", "PFIN": "FIN",
     "MSC": "MSH", "MAR": "MSH",
     "TLE": "TLA",
     "SOA": "SOS", "SOC": "SOS",
