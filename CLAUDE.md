@@ -114,3 +114,7 @@ layout rules changed). Pull before editing putaway_state.json.
 pocket yet; the tab keeps them in the Binder later stack. Remove an entry once its pocket is on the binder sheet.
 The Chocobo Binder was re-sorted A-Z by OFFICIAL card name on Dec 27 2026 (owner's choice: Scotty files as Arcum
 Dagsson). After a full re-sort set "binder_resort" to the time, so pocket-to-pocket moves aren't listed one by one.
+The Dec 27 re-sort was done in the real binder too (owner, Dec 29), so "binder_since" holds that time: binder pockets are compared with
+that day's layout even though "since" is older. It is ignored once "since" passes it. Set it again after any later full re-sort he has done.
+Binder rule (owner, Dec 29 2026): a card needs $1 or more; when a colour is full, a new card goes in only if it is worth more than the
+cheapest card there at today's prices, and that cheapest card comes out. It takes a pocket as close to its A-Z spot as possible.

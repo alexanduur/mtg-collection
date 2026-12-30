@@ -153,6 +153,15 @@ def _git(repo, *args):
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True).stdout
 
 
+def _when(t):
+    """An ISO time as a number, so times with different offsets compare correctly (None if blank)."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(t)).timestamp()
+    except ValueError:
+        return None
+
+
 def _norm_num(n):
     n = str(n or "").strip()
     return n.lstrip("0") or n
@@ -408,11 +417,36 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
     spots = {}
     loc_b, own_b, sl_b, tot_b = where(wb_base, decks_base)
     loc_h, own_h, sl_h, tot_h = where(wb_head, decks_head)
-    rows_h = {k: v[1] for k, v in own_h.items()}
-    rows_b = {k: v[1] for k, v in own_b.items()}
-
     new_precons = [d["sheet"] for d in decks_head if kept(d) and bc.is_precon(d)
                    and not any(e["sheet"] == d["sheet"] for e in decks_base)]
+
+    # the binder itself may have been brought up to date later than the boxes (state file "binder_since",
+    # e.g. a full re-sort): its pockets are then compared with that day's layout, and cards that went into
+    # or came out of it before then count as done
+    if _when(state.get("binder_since")) and _when(state["binder_since"]) > (_when(since) or 0):
+        mid_sha = _git(repo, "log", "-1", f"--before={state['binder_since']}", "--format=%H", "--", fname).decode().strip()
+        wb_mid = openpyxl.load_workbook(io.BytesIO(_git(repo, "show", f"{mid_sha}:{fname}")), data_only=True)
+        decks_mid = bc.enrich_decks(bc.parse_decks(wb_mid), by_key, by_name, by_name_all)
+        loc_m, own_m, sl_m, tot_m = where(wb_mid, decks_mid)
+        in_b = lambda loc, n: loc.get(n, {}).get("Chocobo Binder", [0])[0]
+        for name in {v[0] for v in sl_b.values()} | {v[0] for v in sl_m.values()}:
+            if in_b(loc_b, name) == in_b(loc_m, name):
+                continue
+            ls = loc_m.get(name, {})
+            loc_b[name] = ls
+            fresh = {k: [v[0], v[1]] for k, v in own_m.items() if k[0] == name}
+            for sh in new_precons:           # a precon bought since the start is counted on its own below
+                e = ls.get(f"Precon \u00b7 {sh}")
+                if e and e[1] in fresh:
+                    fresh[e[1]][0] -= e[0]
+            for k in [k for k in own_b if k[0] == name]:
+                del own_b[k]
+            own_b.update(fresh)
+            tot_b[name] = sum(v[0] for v in fresh.values())
+        sl_b = sl_m
+
+    rows_h = {k: v[1] for k, v in own_h.items()}
+    rows_b = {k: v[1] for k, v in own_b.items()}
 
     first_slot_h, first_slot_b = {}, {}
     for k in sorted(sl_h):
