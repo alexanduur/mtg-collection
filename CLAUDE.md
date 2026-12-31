@@ -34,7 +34,9 @@ him about anything uncertain, e.g. a printing he may already have on file from t
 
 ## Want List
 The "Want List" sheet (Card | Set | Collector # | Foil | Target price | Notes | Added) feeds the
-website's Want list tab. Set / number are optional (blank = cheapest paper printing is tracked);
+website's Want list tab. Set / number are optional (blank = cheapest paper printing is tracked,
+skipping gold-bordered, oversized and collector-only printings - owner, Dec 31 2026). Wanted cards he already owns in another
+version get a "Pretty version" tag automatically (from Collection);
 Foil = "Y" to track the foil price; Added = the date it went on the list. A card can have several
 rows, one per printing the owner would buy, each with its own target. When a card's price
 reaches its target, the daily build opens a GitHub issue ("Price alert: ...") so the owner gets

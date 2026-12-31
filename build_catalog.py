@@ -215,6 +215,10 @@ def slim(card):
         "rel": card.get("released_at") or "",
         "fin": card.get("finishes") or [],
         "st": card.get("set_type") or "",
+        # not a real playable copy: gold-bordered (World Championship / Pro Tour decks), oversized,
+        # or a collector-only set (Collectors' Edition, 30th Anniversary Edition)
+        "np": bool(card.get("border_color") == "gold" or card.get("oversized")
+                   or card.get("set_type") == "memorabilia"),
     }
 
 
@@ -806,7 +810,19 @@ WANT_SHEET = "Want List"
 WANT_HEADERS = ["Card", "Set", "Collector #", "Foil", "Target price", "Notes", "Added"]
 
 
-def load_wants(wb, by_key, by_name, by_name_all):
+def cheapest_playable(name, by_name, by_name_all):
+    """Cheapest paper printing, skipping gold-bordered / oversized / collector-only ones."""
+    for n in (name, name.split(" // ")[0]):
+        real = [c for c in by_name_all.get(n, []) if not c.get("np")]
+        priced = [c for c in real if _to_float(c.get("usd"), 0) > 0]
+        if priced:
+            return min(priced, key=lambda c: float(c["usd"]))
+        if real:
+            return real[0]
+    return by_name.get(name) or by_name.get(name.split(" // ")[0]) or {}
+
+
+def load_wants(wb, by_key, by_name, by_name_all, collection=None):
     """Rows of the 'Want List' sheet (Card | Set | Collector # | Foil | Target price | Notes | Added).
     Set / number are optional: without them the cheapest paper printing is tracked."""
     if WANT_SHEET not in wb.sheetnames:
@@ -817,6 +833,11 @@ def load_wants(wb, by_key, by_name, by_name_all):
     header = [str(h).strip() if h is not None else "" for h in rows[0]]
     ix = {h: i for i, h in enumerate(header)}
     get = lambda r, h: r[ix[h]] if h in ix and ix[h] < len(r) else None
+    owned = {}                     # front name -> printings already owned, for "you just want the pretty one"
+    for rec in collection or []:
+        key = str(rec.get("Card") or "").split(" // ")[0].strip().lower()
+        if key:
+            owned.setdefault(key, []).append(f"{rec.get('Set') or ''} {rec.get('Collector #') or ''}".strip())
     out = []
     for r in rows[1:]:
         name = str(get(r, "Card") or "").strip()
@@ -826,7 +847,7 @@ def load_wants(wb, by_key, by_name, by_name_all):
         if set_ or num:
             card = resolve(name, set_, num, by_key, by_name, by_name_all)
         else:
-            card = by_name.get(name) or by_name.get(name.split(" // ")[0]) or {}
+            card = cheapest_playable(name, by_name, by_name_all)
         foil = str(get(r, "Foil") or "").strip().lower() in ("y", "yes", "true", "1", "foil")
         j = to_card_json(card.get("name") or name, card, 0)
         price = card.get("usd_foil") if foil else card.get("usd")
@@ -843,6 +864,7 @@ def load_wants(wb, by_key, by_name, by_name_all):
         added = get(r, "Added")
         j["ad"] = added.strftime("%Y-%m-%d") if hasattr(added, "strftime") else str(added or "")
         j["key"] = f"{j['s']} {j['cn']}" if j["s"] and j["cn"] else ""
+        j["ow"] = owned.get(name.split(" // ")[0].strip().lower(), [])
         j["fm"] = "foil" if foil else "usd"
         out.append(j)
     print(f"  want list: {len(out)} card(s)")
@@ -1683,6 +1705,8 @@ PAGE = r"""<!DOCTYPE html>
   .card.pick-used { cursor: default; }
   .card.pick-used .frame { opacity: .3; filter: grayscale(1); }
   .card.pick-used .reason { opacity: .5; }
+  .pend-tag.own { background: var(--gold); left: auto; right: .3rem; }
+  .w-own { color: var(--gold); font-size: .85rem; line-height: 1.3; }
   .pend-tag.used { background: var(--grey); }
   .prop { margin: 0 0 2rem; } .prop-group { margin: 1.2rem 0 .4rem; color: var(--gold); font-weight: 600; }
   .prop-row { margin: .6rem 0 1rem; } .prop-name { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; margin-bottom: .3rem; }
@@ -4489,8 +4513,10 @@ async function initWants() {
   try { const r = await fetch('prices_history.json', { cache: 'no-cache' }); if (r.ok) H = await r.json(); } catch (e) {}
   const pos = H ? new Map(H.keys.map((k, i) => [k, i])) : new Map();
   const hits = WANTS.filter(w => w.tg != null && w.p != null && w.p <= w.tg).length;
+  const pretty = WANTS.filter(w => w.ow && w.ow.length).length;
   const cost = WANTS.reduce((s, w) => s + (w.p || 0), 0);
   el('wBlurb').innerHTML = `<b>${WANTS.length}</b> card${WANTS.length === 1 ? '' : 's'} &middot; about <b>${money(cost)}</b> to buy one of each today`
+    + (pretty ? ` &middot; <b>${pretty}</b> just for a prettier version` : '')
     + (hits ? ` &middot; <b class="up">${hits} at or below your target price</b>` : '')
     + `. When a card drops to your target, GitHub sends you a notification.`;
   body.innerHTML = '';
@@ -4516,6 +4542,10 @@ async function initWants() {
       + (x.pct != null && Math.abs(x.pct) >= 0.5 ? ` <span class="${x.pct < 0 ? 'up' : 'down'}">${x.pct < 0 ? '▼' : '▲'} ${Math.abs(x.pct).toFixed(0)}%</span>` : '')
       + `</span><span class="sub">${w.tg != null ? 'target ' + money(w.tg) : 'no target'} &middot; ${esc(w.s)} #${esc(w.cn)}${w.fo ? ' &middot; foil' : ''}</span>`;
     if (x.hit) { const b = document.createElement('span'); b.className = 'pend-tag in'; b.textContent = 'AT YOUR PRICE'; f.querySelector('.fwrap').append(b); }
+    if (w.ow && w.ow.length) {               // already owned in another version: this one is just for looks
+      const b = document.createElement('span'); b.className = 'pend-tag own'; b.textContent = '\u2728 PRETTY VERSION'; f.querySelector('.fwrap').append(b);
+      if (meta) meta.insertAdjacentHTML('beforeend', `<span class="w-own">You have ${esc(w.ow.slice(0, 2).join(', '))}${w.ow.length > 2 ? ' +' + (w.ow.length - 2) + ' more' : ''}</span>`);
+    }
     f.title = `${w.n}${w.nt ? ' — ' + w.nt : ''}${w.ad ? ' · wanted since ' + w.ad : ''}`;
     return f;
   };
@@ -5690,7 +5720,7 @@ def main():
     html = html.replace("__DISPLAY__", json.dumps(display), 1)
     html = html.replace("__PUTAWAY__", json.dumps(putaway, separators=(",", ":")), 1)
     html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
-    wants = load_wants(wb, by_key, by_name, by_name_all)
+    wants = load_wants(wb, by_key, by_name, by_name_all, collection)
     html = html.replace("__WANTS__", json.dumps(wants, separators=(",", ":")), 1)
     pending = load_pending(wb, by_key, by_name, by_name_all)
     proposals = load_proposals(args.xlsx, by_key, by_name, by_name_all)
