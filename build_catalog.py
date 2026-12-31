@@ -5224,11 +5224,24 @@ function bkPocket(idx) {
     f.className = 'bk-fb'; f.style.background = BK_FILL[c.c] || '#ccc';
     f.innerHTML = `<span><b>${esc(c.n)}</b></span><small>${esc(c.s)} ${esc(c.cn)} &middot; ${esc(c.r)}</small>`;
     d.prepend(f);
+    return f;
   };
   if (c.i) {
     const img = new Image();
     img.loading = 'lazy'; img.alt = c.n; img.src = c.i;
-    img.onerror = () => { img.remove(); fallback(); };
+    // a picture that fails to load (Scryfall busy, connection blip): show the plain card, then try again a few times
+    img.onerror = () => {
+      img.remove();
+      const f = fallback();
+      const again = n => setTimeout(() => {
+        const t = new Image();
+        t.alt = c.n;
+        t.onload = () => f.replaceWith(t);
+        t.onerror = () => { if (n < 4) again(n + 1); };
+        t.src = c.i + (c.i.includes('?') ? '&' : '?') + 'retry=' + n;
+      }, 2000 * n + Math.random() * 1500);
+      again(1);
+    };
     d.append(img);
   } else fallback();
   if (c.q > 1) { const q = document.createElement('span'); q.className = 'bk-qty'; q.textContent = c.q + 'x'; d.append(q); }
