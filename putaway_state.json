@@ -2,7 +2,7 @@
   "since": "2026-12-21T12:00:00-05:00",
   "refile_done": false,
   "note": "The Put away tab lists every change made after 'since'. The website's 'Everything is put away' button moves it forward (putaway.yml); 'Re-filing is done' sets refile_done.",
-  "binder_since": "2026-12-27T14:30:00-05:00",
+  "binder_since": "2026-12-31T16:23:27-05:00",
   "display": ["FIN 317", "FIC 442", "FIC 443", "FIC 444", "FIC 445", "FIC 446", "FIC 447", "TLE 74", "TLE 127", "TLE 145"],
   "binder_later": [],
   "refiled": {

@@ -122,7 +122,7 @@ Cards in the display windows on the box fronts stay out of the binder and the pi
 "Featured on the box" line in the Chocobo Binder panel. Update both when he changes the windows (Dec 30: ten windows, all filled).
 Binder rule (owner, Dec 29 2026): a card needs $1 or more; when a colour is full, a new card goes in only if it is worth more than the
 cheapest card there at today's prices, and that cheapest card comes out. It takes a pocket as close to its A-Z spot as possible.
-Dec 31 2026: every binder section re-sorted A-Z again (he was refilling the real binder that night). When he says it is done, set "binder_since" to that time.
+Dec 31 2026: every binder section re-sorted A-Z again; he finished the real binder that afternoon, so "binder_since" is set to then.
 Before a price decides a binder swap, compare it with the card's median in prices_history.json (data branch; cents, one row per date): the feed
 sometimes jumps by exactly a dollar or two for a cheap card (Greenhouse Propagator FRA 104 $0.24 -> $2.24, Asgardian Citadel MSH 258 $0.19 -> $1.01,
 Dec 2026). If it is far above the median, or a regular copy costs much more than its foil, check TCGplayer first and don't use the spike.
