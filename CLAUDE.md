@@ -67,6 +67,9 @@ A built deck's "Pulled from" column says where each copy came from; a copy from 
 or a precon doesn't empty a binder pocket. When building a deck, use free copies first (not ones in other
 built decks), loose before precon copies.
 
+The Final Fantasy starter decks (FF Cloud, FF Sephiroth) are taken apart (owner, Dec 31 2026): their cards are loose, file like any
+other card, and can take a binder pocket. Those tabs are only the original lists.
+
 ## Deck from a list ("best available")
 When the owner sends a decklist (e.g. an Arena list) and asks for it built from his collection: keep every
 card he owns, replace each missing card with the closest owned card for the same job (same colours, legal

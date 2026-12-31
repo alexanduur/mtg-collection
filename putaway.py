@@ -48,7 +48,7 @@ RARITY_IX = {"M": 0, "R": 1, "U": 2, "C": 3, "S": 1, "B": 1}
 RARITY_WORD = {"M": "Mythic", "R": "Rare", "U": "Uncommon", "C": "Common"}
 
 # Precon tabs whose cards are NOT kept together any more
-BROKEN_UP_PRECONS = {"primo zimone"}
+BROKEN_UP_PRECONS = {"primo zimone", "ff cloud", "ff sephiroth"}
 
 
 def _split(v):
