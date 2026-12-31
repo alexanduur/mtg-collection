@@ -124,3 +124,4 @@ Dec 31 2026: every binder section re-sorted A-Z again (he was refilling the real
 Before a price decides a binder swap, compare it with the card's median in prices_history.json (data branch; cents, one row per date): the feed
 sometimes jumps by exactly a dollar or two for a cheap card (Greenhouse Propagator FRA 104 $0.24 -> $2.24, Asgardian Citadel MSH 258 $0.19 -> $1.01,
 Dec 2026). If it is far above the median, or a regular copy costs much more than its foil, check TCGplayer first and don't use the spike.
+A pocket whose card is pulled into a built deck stays reserved and empty (owner, Dec 31 2026): don't offer it to another card or count it as free space.
