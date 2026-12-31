@@ -724,8 +724,8 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
 
     # a full binder re-sort (state file "binder_resort": when) is refilled page by page from the binder map,
     # so cards that only change pocket aren't listed one by one in that round
-    # (not needed once "binder_since" says the re-sort was done: only later pocket changes are left then)
-    if str(state.get("binder_resort") or "") > str(since) and not _when(state.get("binder_since")):
+    # (once "binder_since" says that re-sort was done, later pocket changes are listed again)
+    if (_when(state.get("binder_resort")) or 0) > max(_when(since) or 0, _when(state.get("binder_since")) or 0):
         items = [i for i in items if not (i["from"].startswith("Chocobo Binder") and i["to"].startswith("Chocobo Binder"))]
 
     # ---- re-filing for the new layout (MSH section, companion cards with their set) ----

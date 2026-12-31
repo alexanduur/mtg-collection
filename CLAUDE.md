@@ -120,3 +120,4 @@ Cards in the display windows on the box fronts stay out of the binder and the pi
 "Featured on the box" line in the Chocobo Binder panel. Update both when he changes the windows (Dec 30: ten windows, all filled).
 Binder rule (owner, Dec 29 2026): a card needs $1 or more; when a colour is full, a new card goes in only if it is worth more than the
 cheapest card there at today's prices, and that cheapest card comes out. It takes a pocket as close to its A-Z spot as possible.
+Dec 31 2026: every binder section re-sorted A-Z again (he was refilling the real binder that night). When he says it is done, set "binder_since" to that time.
