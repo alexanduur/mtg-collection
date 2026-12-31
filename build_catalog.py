@@ -2040,6 +2040,14 @@ PAGE = r"""<!DOCTYPE html>
       <h2>Want list</h2>
       <p id="wBlurb"></p>
     </div>
+    <div class="pend-tools" id="wTools" hidden>
+      <select id="wSort" title="Sort the want list">
+        <option value="name">Sort: name, A to Z</option>
+        <option value="high">Sort: price, high to low</option>
+        <option value="low">Sort: price, low to high</option>
+      </select>
+      <label class="bk-toggle"><input type="checkbox" id="wColor"> Sort by color</label>
+    </div>
     <div id="wBody"></div>
   </section>
 
@@ -4452,6 +4460,23 @@ async function runCheck() {
 
 /* ============================== want list ============================== */
 let wantsBuilt = false;
+// same colour order as the storage boxes and the binder
+const WANT_COLORS = ['Red', 'Blue', 'Green', 'White', 'Black', 'Multi/Hybrid', 'Colorless', 'Lands'];
+/* a card's colour comes from its (front) mana cost, as in the Collection sheet; lands are their own group */
+function wantColor(w) {
+  const front = v => String(v || '').split(' // ')[0];
+  if (/\bLand\b/.test(front(w.t))) return 'Lands';
+  const cols = [...new Set((front(w.m).match(/\{[^}]*\}/g) || []).join('').replace(/[^WUBRG]/g, ''))];
+  if (cols.length > 1) return 'Multi/Hybrid';
+  return { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' }[cols[0]] || 'Colorless';
+}
+/* cards without a price always go last */
+function wantSort(items, how) {
+  const byName = (a, b) => a.w.n.localeCompare(b.w.n);
+  if (how !== 'high' && how !== 'low') return [...items].sort((a, b) => (b.hit - a.hit) || byName(a, b));
+  const dir = how === 'high' ? -1 : 1;
+  return [...items].sort((a, b) => ((a.w.p == null) - (b.w.p == null)) || dir * ((a.w.p || 0) - (b.w.p || 0)) || byName(a, b));
+}
 async function initWants() {
   wantsBuilt = true;
   const body = el('wBody');
@@ -4503,13 +4528,28 @@ async function initWants() {
     items.forEach(x => g.append(tile(x)));
     body.append(g);
   };
-  const drops = info.filter(x => x.pct != null && x.pct < -0.5).sort((a, b) => a.pct - b.pct).slice(0, 5);
-  section('Biggest price drops', 'Over about the last week', drops,
-    'No drops yet — prices are checked every day, so this fills in as they move.');
-  const recent = [...info].sort((a, b) => (b.w.ad || '').localeCompare(a.w.ad || '') || b.idx - a.idx).slice(0, 5);
-  section('Recently added', '', recent, '');
-  const all = [...info].sort((a, b) => (b.hit - a.hit) || a.w.n.localeCompare(b.w.n));
-  section(`All wanted cards (${all.length})`, '', all, '');
+  const draw = () => {
+    const how = el('wSort').value, byColor = el('wColor').checked;
+    body.innerHTML = '';
+    // the highlights only show in the normal view, so a sorted list starts right at the top
+    if (how === 'name' && !byColor) {
+      const drops = info.filter(x => x.pct != null && x.pct < -0.5).sort((a, b) => a.pct - b.pct).slice(0, 5);
+      section('Biggest price drops', 'Over about the last week', drops,
+        'No drops yet — prices are checked every day, so this fills in as they move.');
+      const recent = [...info].sort((a, b) => (b.w.ad || '').localeCompare(a.w.ad || '') || b.idx - a.idx).slice(0, 5);
+      section('Recently added', '', recent, '');
+    }
+    const all = wantSort(info, how);
+    if (!byColor) { section(`All wanted cards (${all.length})`, '', all, ''); return; }
+    WANT_COLORS.forEach(col => {
+      const part = all.filter(x => wantColor(x.w) === col);
+      if (part.length) section(`${col} (${part.length})`, '', part, '');
+    });
+  };
+  el('wTools').hidden = false;
+  el('wSort').onchange = draw;
+  el('wColor').onchange = draw;
+  draw();
 }
 
 /* ---- pending batches: new cards to check before they go into the collection ---- */
