@@ -145,6 +145,7 @@ def storage_spot(rec, order, rules="new"):
 # ----------------------------------------------------------------------------
 
 STATE_FILE = "putaway_state.json"
+DISPLAY = "Box display window"        # cards shown in the windows on the fronts of the boxes (state file "display")
 BASICS = {"plains", "island", "swamp", "mountain", "forest", "wastes"}
 BINDER_LATER = "Binder later (on hold)"      # same label as HOLD_TO in build_catalog.py
 
@@ -290,6 +291,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
         return None
     since = state.get("since")
     binder_later = set(state.get("binder_later") or [])
+    display = set(state.get("display") or [])
     try:
         base_sha = _git(repo, "log", "-1", f"--before={since}", "--format=%H", "--", fname).decode().strip()
         head_sha = _git(repo, "log", "-1", "--format=%H", "--", fname).decode().strip()
@@ -385,6 +387,11 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                 put(nm, "Chocobo Binder", phys, bkey[nm])
                 k = bkey[nm] if bkey[nm] in owned else next((k for k in owned if k[0] == nm), bkey[nm])
                 used[k] = used.get(k, 0) + phys
+        # cards in the display windows on the box fronts (one copy each, when it isn't somewhere else)
+        for k, (q, rec) in owned.items():
+            if f"{k[1]} {k[2]}" in display and q - used.get(k, 0) > 0:
+                put(k[0], DISPLAY, 1, k)
+                used[k] = used.get(k, 0) + 1
         # everything else is in the boxes / drawers, at each printing's spot
         totals = {}
         for k, (q, rec) in owned.items():
@@ -660,6 +667,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
                     "src": src_of(key) if kind == "new" else "", "slot": slot, "fslot": fslot,
                     "pend": bool((rec or {}).get("_pending")) and kind == "new",
                 })
+    items = [i for i in items if i["to"] != DISPLAY]      # the owner puts these in the windows himself
     # binder pockets that move with no change in count
     for name, sl in first_slot_h.items():
         was = first_slot_b.get(name)
@@ -716,7 +724,8 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
 
     # a full binder re-sort (state file "binder_resort": when) is refilled page by page from the binder map,
     # so cards that only change pocket aren't listed one by one in that round
-    if str(state.get("binder_resort") or "") > str(since):
+    # (not needed once "binder_since" says the re-sort was done: only later pocket changes are left then)
+    if str(state.get("binder_resort") or "") > str(since) and not _when(state.get("binder_since")):
         items = [i for i in items if not (i["from"].startswith("Chocobo Binder") and i["to"].startswith("Chocobo Binder"))]
 
     # ---- re-filing for the new layout (MSH section, companion cards with their set) ----
@@ -733,7 +742,7 @@ def build_putaway(bc, xlsx_path, wb_head, decks_head, by_key, by_name, by_name_a
         for name, locs in loc_h.items():
             for l, (q, key) in locs.items():
                 q -= filing_now.get((l, name), 0)       # being filed there in this round already
-                if q <= 0 or l.startswith(("Deck", "Precon", "Chocobo Binder")):
+                if q <= 0 or l == DISPLAY or l.startswith(("Deck", "Precon", "Chocobo Binder")):
                     continue
                 rec = rows_h.get(key)
                 if not rec or rec.get("_pending"):

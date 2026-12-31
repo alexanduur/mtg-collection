@@ -116,5 +116,7 @@ The Chocobo Binder was re-sorted A-Z by OFFICIAL card name on Dec 27 2026 (owner
 Dagsson). After a full re-sort set "binder_resort" to the time, so pocket-to-pocket moves aren't listed one by one.
 The Dec 27 re-sort was done in the real binder too (owner, Dec 29), so "binder_since" holds that time: binder pockets are compared with
 that day's layout even though "since" is older. It is ignored once "since" passes it. Set it again after any later full re-sort he has done.
+Cards in the display windows on the box fronts stay out of the binder and the piles: putaway_state.json "display" (SET NUM), and the
+"Featured on the box" line in the Chocobo Binder panel. Update both when he changes the windows (Dec 30: ten windows, all filled).
 Binder rule (owner, Dec 29 2026): a card needs $1 or more; when a colour is full, a new card goes in only if it is worth more than the
 cheapest card there at today's prices, and that cheapest card comes out. It takes a pocket as close to its A-Z spot as possible.

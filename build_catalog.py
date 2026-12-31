@@ -2090,6 +2090,7 @@ PAGE = r"""<!DOCTYPE html>
 const CARDS = __DATA__;
 const DECKS = __DECKS__;
 const BINDER = __BINDER__;
+const DISPLAY = __DISPLAY__;     // cards in the display windows on the box fronts (putaway_state.json)
 const SECTION_ORDER = __SECTION_ORDER__ || ['TRK','FRA','HOB','TMT','SPM','ECL','TLA','EOE','SOS','FIN','FDN'];
 const WANTS = __WANTS__;         // Want List sheet
 const PENDING = __PENDING__;     // Pending sheet: new cards waiting to be checked
@@ -2366,7 +2367,9 @@ function whereIs(c) {
   // box sections for the rest
   const secs = [...new Set(owned.flatMap(x => x.ph || []))].map(x => SECTION_NAME[x] || x);
   // what's left after the binder and the decks is in the box (a copy shared by two decks counts once per deck, so clamp)
-  const inBox = Math.max(0, total - inBinder - inDecks);
+  const shown = Math.min(owned.filter(x => rowPrints(x).some(([a, b]) => DISPLAY.includes(a + ' ' + b))).length, Math.max(0, total - inBinder - inDecks));
+  if (shown) lines.push('<div><b>On display</b> in a window on the front of a box</div>');
+  const inBox = Math.max(0, total - inBinder - inDecks - shown);
   if (secs.length && inBox) lines.push(`<div><b>Box</b> ${esc(secs.join(', '))} section${secs.length > 1 ? 's' : ''}${inBox < total ? ` (${inBox} cop${inBox === 1 ? 'y' : 'ies'})` : ''}</div>`);
   return `<div class="loc"><div class="pr-sub">Where it is &middot; ${total} cop${total === 1 ? 'y' : 'ies'} owned</div>${lines.join('')}</div>`;
 }
@@ -5626,6 +5629,12 @@ def main():
     html = html.replace("__ASOF__", asof)
     html = html.replace("__BINDER__", json.dumps(binder, separators=(",", ":")))
     html = html.replace("__SECTION_ORDER__", json.dumps(section_order), 1)
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(args.xlsx)), "putaway_state.json"), encoding="utf-8") as fh:
+            display = json.load(fh).get("display") or []
+    except (OSError, ValueError):
+        display = []
+    html = html.replace("__DISPLAY__", json.dumps(display), 1)
     html = html.replace("__PUTAWAY__", json.dumps(putaway, separators=(",", ":")), 1)
     html = html.replace("__BASICS__", json.dumps(basic_land_art(by_name_all), separators=(",", ":")))
     wants = load_wants(wb, by_key, by_name, by_name_all)
