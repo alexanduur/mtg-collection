@@ -208,6 +208,8 @@ def slim(card):
         "usd_foil": prices.get("usd_foil"),
         "img_small": images.get("small"),
         "img_normal": images.get("normal"),
+        # two-sided card: its back has its own picture (same address with /back/ instead of /front/)
+        "back": len(card.get("card_faces") or []) > 1 and bool((card["card_faces"][1].get("image_uris") or {}).get("normal")),
         "digital": bool(card.get("digital")),
         "cmc": card.get("cmc"),
         "ci": "".join(c for c in "WUBRG" if c in (card.get("color_identity") or [])),
@@ -370,7 +372,14 @@ def resolve(name, set_field, num_field, by_key, by_name, by_name_all):
     return by_name.get(name) or by_name.get(name.split(" // ")[0]) or {}
 
 
-def to_card_json(name, card, qty, extra_type="", extra_color="", extra_rarity="", price_override=None):
+def to_card_json(name, card, qty, **kw):
+    j = _card_json(name, card, qty, **kw)
+    if card.get("back"):
+        j["bk"] = 1          # has a back side to show in the close-up
+    return j
+
+
+def _card_json(name, card, qty, extra_type="", extra_color="", extra_rarity="", price_override=None):
     legal = card.get("legal") or {}
     usd = None
     if card.get("usd"):
@@ -1400,6 +1409,11 @@ PAGE = r"""<!DOCTYPE html>
   .noimg { height: 100%; display: grid; place-content: center; padding: 1rem; text-align: center;
            color: var(--text-dim); font-size: .82rem; }
   .fwrap { position: relative; }
+  .zoom-btn { position: absolute; top: 12%; right: 4%; z-index: 3; display: inline-flex; align-items: center; gap: .3rem; min-width: 36px; height: 36px;
+    justify-content: center; padding: 0 .5rem; border-radius: 18px; border: 1px solid var(--gold); background: rgba(12,15,20,.86); color: var(--gold);
+    font: 600 .72rem/1 system-ui, sans-serif; cursor: pointer; }
+  .two-sided { cursor: pointer; }
+  .turn-btn { display: block; width: 100%; margin-top: .6rem; }
   .card.in-binder .frame { box-shadow: 0 0 0 2px var(--gold), 0 0 14px rgba(220,194,113,.45); }
   .meta .bspot { display: block; color: var(--gold); font-size: .76rem; }
   .qty { position: absolute; top: -.6rem; right: -.6rem; z-index: 2; background: #101418;
@@ -2297,9 +2311,30 @@ function copiesText(c) {
   }
   return `${here || 0} of this printing &middot; <b>${total}</b> in all <span class="pr-sub">(also ${esc(otherList.join(', '))})</span>`;
 }
+const backImg = c => c && c.bk && /\/front\//.test(c.i || '') ? c.i.replace('/front/', '/back/') : '';
+// small corner button on deck builder cards, where tapping the picture adds the card
+function addZoom(fig, c) {
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'zoom-btn';
+  const two = !!backImg(c);
+  b.setAttribute('aria-label', two ? `See both sides of ${c.n}` : `See ${c.n} up close`);
+  b.title = two ? 'See both sides' : 'See it up close';
+  b.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>' + (two ? '<span>2 sides</span>' : '');
+  b.onkeydown = e => e.stopPropagation();
+  b.onclick = e => {
+    e.stopPropagation(); hideHover();
+    const q = currentDeck[c.n] || 0;
+    const acts = pickingCmdr ? [['Make it the commander', () => setCommander(c), 'primary']] : [
+      ...(q < capFor(c) ? [[q ? 'Add another' : 'Add to deck', () => changeQty(c.n, 1), 'primary']] : []),
+      ...(q ? [['Take out of deck', () => changeQty(c.n, -1), 'danger']] : [])];
+    openDetail(c, { actions: acts });
+  };
+  fig.querySelector('.fwrap').append(b);
+}
 function openDetail(c, opts) {
+  const back = backImg(c);
   el('sheet').innerHTML = `
-    <div>${c.i ? `<img alt="${esc(c.n)}" src="${esc(c.i)}">` : ''}</div>
+    <div>${c.i ? `<img alt="${esc(c.n)}" id="sheetImg" src="${esc(c.i)}"${back ? ' class="two-sided"' : ''}>` : ''}
+      ${back ? '<button class="btn primary turn-btn" type="button" id="turnCard">Turn over</button>' : ''}</div>
     <div>
       <h2>${esc(c.n)}</h2>
       <p class="sub">${esc(c.t || '')}</p>
@@ -2316,6 +2351,17 @@ function openDetail(c, opts) {
       ${whereIs(c)}
       ${c.o ? `<div class="rules">${esc(c.o)}</div>` : ''}
     </div>`;
+  if (back) {
+    const im = el('sheetImg'), names = String(c.n).split(' // ');
+    let onBack = false;
+    const turn = () => {
+      onBack = !onBack;
+      im.src = onBack ? back : c.i; im.alt = onBack ? (names[1] || c.n + ' (back)') : names[0];
+      el('turnCard').textContent = onBack ? 'Show the front' : 'Turn over';
+    };
+    im.onclick = el('turnCard').onclick = turn;
+    new Image().src = back;      // ready before you turn it
+  }
   if (opts && opts.actions) {
     const box = el('sheetActs'); box.className = 'deck-actions sheet-acts';
     opts.actions.forEach(([label, fn, cls]) => {
@@ -3721,6 +3767,7 @@ function bdraw() {
   slice.forEach(c => {
     const fig = cardFigure(c, { qtyBadge: false, small: true, onClick: () => pickingCmdr ? setCommander(c) : toggleCard(c) });
     fig.dataset.deckName = c.n;
+    addZoom(fig, c);
     fig.title = pickingCmdr ? `Make ${c.n} your commander` : `Click to add ${c.n}`;
     if (pickingCmdr) {
       const cap = document.createElement('div'); cap.className = 'reason';
@@ -3851,6 +3898,7 @@ function renderSuggest() {
     cards.forEach((c, k) => {
       const fig = cardFigure(c, { qtyBadge: false, small: true, onClick: () => toggleCard(c) });
       fig.dataset.deckName = c.n;
+      addZoom(fig, c);
       fig.title = `Click to add ${c.n}`;
       const cap = document.createElement('div'); cap.className = 'reason';
       cap.textContent = c.n + (why && why[k] ? ' · ' + why[k] : '');
@@ -4078,7 +4126,7 @@ function renderEditNote() {
   box.innerHTML = `<div>Editing <b>${esc(deckEdit.sheet)}</b>${n ? ` \u00b7 ${n} unsaved change${n === 1 ? '' : 's'}` : ''}</div>
     <div class="pr-sub">${n ? 'Save opens GitHub with your changes filled in. Tap Create there and the deck updates in a few minutes.'
       : deckEdit.prev ? 'Sent to GitHub. Once you tap Create there, My decks updates in a few minutes. If you didn\u2019t tap it, use Send again.'
-      : 'Tap Add cards to put cards in. In the deck grid, tap a card to change it.'}</div>`;
+      : 'Tap Add cards to put cards in. In the deck grid, tap a card to take it out.'}</div>`;
   const acts = document.createElement('div'); acts.className = 'deck-actions';
   const btn = (t, f, c) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn' + (c || ''); b.textContent = t; b.onclick = f; acts.append(b); };
   if (n) btn('Save to My decks', sendDeckEdit, ' primary');
