@@ -1979,7 +1979,7 @@ PAGE = r"""<!DOCTYPE html>
       <option value="mod">Modern</option>
     </select>
     <button class="btn primary" id="bcmdrBtn" type="button" hidden>Choose commander</button>
-    <input type="search" id="bq" placeholder='Search to add cards, e.g. enchantment token' autocomplete="off">
+    <input type="search" id="bq" placeholder='Search, e.g. add white mana -lands' autocomplete="off">
     <button class="btn filters-btn" type="button">Filters</button>
     <div class="pips fx" id="bpips"></div>
     <select id="btype" class="fx"><option value="">Any type</option></select>
@@ -2513,7 +2513,8 @@ fillSelect(el('phys'),   [...SECTION_ORDER, 'Other', 'Lands', 'Colorless']);
    - plurals match singulars: "tokens" finds "token", "enchantments" finds "Enchantment"
    - "quoted phrases" match exactly
    - field prefixes: t:aura (type line), o:flying (rules text), n:yuna (name)
-   - a leading minus excludes: -creature                                              */
+   - a leading minus excludes: -creature, - lands (card types go by the type line)
+   - mana: "add white mana", "add any color"                                              */
 // iPhones type curly quotes; card names and rules text use straight ones
 const straight = x => String(x || '').replace(/[\u2018\u2019\u02BC]/g, "'").replace(/[\u201C\u201D]/g, '"');
 function parseQuery(raw) {
@@ -2521,16 +2522,23 @@ function parseQuery(raw) {
   // plain-word mana: "add green" finds Add {G}, "add any" finds "add one mana of any color", "tap for mana" finds {T}: Add
   const SYM = { white: 'w', blue: 'u', black: 'b', red: 'r', green: 'g', colorless: 'c', colourless: 'c' };
   raw = straight(raw)
-    .replace(/(?<!")\badd\s+(white|blue|black|red|green|colorless|colourless)\b/gi, (m, c) => `"add {${SYM[c.toLowerCase()]}}"`)
+    .replace(/(^|\s)[-\u2013\u2014]\s*(?=\S)/g, '$1-')        // "- lands" is the same as "-lands"
+    .replace(/(?<!")\badd\s+(white|blue|black|red|green|colorless|colourless)\b(\s+mana\b)?/gi, (m, c) => `"add {${SYM[c.toLowerCase()]}}"`)
     .replace(/(?<!")\badd\s+\{([wubrgc])\}/gi, (m, c) => `"add {${c.toLowerCase()}}"`)
-    .replace(/(?<!")\badd\s+any\b/gi, '"add one mana of any"')
+    .replace(/(?<!")\badd\s+any\b(\s+(colou?r|mana)\b)*/gi, '"add one mana of any"')
     .replace(/(?<!")\btap for mana\b/gi, '"{t}: add"');
   const re = /(-?)(?:(t|o|n):)?(?:"([^"]+)"|(\S+))/gi;
   let m;
   while ((m = re.exec(raw || '')) !== null) {
     const text = (m[3] || m[4] || '').toLowerCase();
     if (!text) continue;
-    terms.push({ neg: m[1] === '-', field: (m[2] || '').toLowerCase(), text, phrase: !!m[3] });
+    const neg = m[1] === '-';
+    let field = (m[2] || '').toLowerCase();
+    // leaving out a card type ("-lands") goes by the type line, so cards that only mention lands still show
+    if (neg && !field && !m[3] && /^(creature|enchantment|aura|artifact|equipment|instant|land|planeswalker|saga|vehicle|battle)s?$|^sorcer(y|ies)$/.test(text)) field = 't';
+    // "add {w}" also finds "Add {B} or {W}"
+    const mana = m[3] && !field && text.match(/^add \{([wubrgc])\}$/);
+    terms.push({ neg, field, text, phrase: !!m[3], re: mana ? new RegExp(`\\badd [^.\\n]*\\{(${mana[1]}|${mana[1]}/.|./${mana[1]})\\}`) : null });
   }
   return terms;
 }
@@ -2571,7 +2579,7 @@ function matches(c, terms) {
   for (const term of terms) {
     const hay = haystack(c, term.field);
     const alts = term.phrase ? synonymsOf(term.text) : variants(term.text);
-    let hit = alts.some(v => hay.includes(v));
+    let hit = term.re ? term.re.test(hay) : alts.some(v => hay.includes(v));
     // set code / collector number search; also finds other printings of the same card (FRA 277 shows FRA 318)
     if (!hit && !term.field && !term.phrase && printKeys(c).has(term.text.replace(/^0+/, ''))) hit = true;
     if (term.neg ? hit : !hit) return false;
