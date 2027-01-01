@@ -2169,8 +2169,14 @@ function esc(s) {
 
 /* ============================== mode switching ============================== */
 const modeButtons = [...document.querySelectorAll('.mode')];
+function rememberEdit(mode) {
+  let sheet = null;
+  try { sheet = deckEdit && deckEdit.sheet; } catch (e) { return; }      // the builder part of the page hasn't loaded yet
+  try { if (mode === 'builder' && sheet) localStorage.setItem('deckEditing', sheet); else localStorage.removeItem('deckEditing'); } catch (e) {}
+}
 function setMode(mode) {
   document.body.dataset.mode = mode;
+  rememberEdit(mode);
   modeButtons.forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
   const act = modeButtons.find(b => b.dataset.mode === mode);
   if (act && act.scrollIntoView) act.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -2997,7 +3003,7 @@ function renderDeck(deck) {
     const addB = document.createElement('button'); addB.type = 'button'; addB.className = 'btn'; addB.textContent = '+ Add a card';
     addB.onclick = () => openCardPicker(deck, null);
     if (deckKind(deck) !== 'precon') {
-      const eb = document.createElement('button'); eb.type = 'button'; eb.className = 'btn primary'; eb.textContent = 'Edit in Build a deck';
+      const eb = document.createElement('button'); eb.type = 'button'; eb.className = 'btn primary'; eb.textContent = hasDraft(deck) ? 'Continue editing (unsaved changes)' : 'Edit in Build a deck';
       eb.title = 'Opens this deck in the builder; saving there updates this deck';
       eb.onclick = () => startDeckEdit(deck);
       bar.append(eb);
@@ -4079,6 +4085,10 @@ function startDeckEdit(deck) {
     const unsent = deckSig(d.cards, d.cmdr) !== deckSig(d.base, d.cmdr0);
     if (d.site === site) { deckEdit.base = d.base; deckEdit.cmdr0 = d.cmdr0; deckEdit.prev = d.prev || null; }
     if (d.site === site || unsent) { cards = { ...d.cards }; lead = d.cmdr; }
+    else if (deckSig(d.cards, d.cmdr) !== site) {      // the deck changed to something else since: keep your version under Saved decks
+      savedDecks[`${deck.sheet} (earlier draft)`] = { fmt: cmdNames.length ? 'cmd' : '', cmdr: d.cmdr || '', cards: { ...d.cards } };
+      saveStore(); renderSavedList();
+    }
   }
   // swaps already waiting on the deck page come along
   const ed = editsFor(deck);
@@ -4092,8 +4102,24 @@ function startDeckEdit(deck) {
   el('deckTitle').value = deck.sheet;
   el('bsharedNote').hidden = true;
   setDeckTab(true);
+  rememberEdit('builder');
   renderDeck(deck);
   window.scrollTo({ top: 0 });
+}
+function hasDraft(deck) {
+  const d = loadDraft(deck.sheet);
+  return !!(d && d.cards && (d.prev ? deckSig(d.cards, d.cmdr) !== deckSig(d.prev.base, d.prev.cmdr0) : deckSig(d.cards, d.cmdr) !== deckSig(d.base, d.cmdr0))
+    && Object.entries(d.cards).some(([n, q]) => (deck.main.find(c => frontLc(c.n) === frontLc(n)) || { q: 0 }).q !== q)
+    || (d && d.cards && deck.main.some(c => !Object.keys(d.cards).concat(d.cmdr || []).some(n => frontLc(n) === frontLc(c.n)) )));
+}
+// the whole deck as text, for pasting to Claude when GitHub won't let you in
+function copyForClaude() {
+  const names = Object.keys(currentDeck).sort((a, b) => a.localeCompare(b));
+  const text = `Please save this as my ${deckEdit.sheet} deck:\n\n`
+    + (deckFmt === 'cmd' && commander ? `Commander\n1 ${commander}\n\nDeck\n` : '') + names.map(n => `${currentDeck[n]} ${n}`).join('\n');
+  const ok = () => alert('Copied. Paste it to Claude and it will save the deck for you.');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, () => prompt('Copy this list:', text));
+  else prompt('Copy this list:', text);
 }
 function stopDeckEdit() {
   if (!deckEdit) return;
@@ -4149,8 +4175,8 @@ function renderEditNote() {
   try { localStorage.setItem(draftKey(deckEdit.sheet), JSON.stringify({ site: deckEdit.site, base: deckEdit.base, cmdr0: deckEdit.cmdr0, prev: deckEdit.prev, cards: currentDeck, cmdr: commander })); } catch (e) {}
   const ch = editChanges(), n = ch.reduce((t, c) => t + c[1], 0);
   box.innerHTML = `<div>Editing <b>${esc(deckEdit.sheet)}</b>${n ? ` \u00b7 ${n} unsaved change${n === 1 ? '' : 's'}` : ''}</div>
-    <div class="pr-sub">${n ? 'Save opens GitHub with your changes filled in. Tap Create there and the deck updates in a few minutes.'
-      : deckEdit.prev ? 'Sent to GitHub. Once you tap Create there, My decks updates in a few minutes. If you didn\u2019t tap it, use Send again.'
+    <div class="pr-sub">${n ? 'Save opens GitHub with your changes filled in. Tap Create there and the deck updates in a few minutes. Until then your changes are kept on this device.'
+      : deckEdit.prev ? 'Waiting for GitHub: the deck is only saved once you tap Create there. If that didn\u2019t work, use Send again, or Copy for Claude. Your changes are kept on this device.'
       : 'Tap Add cards to put cards in. In the deck grid, tap a card to take it out.'}</div>`;
   const acts = document.createElement('div'); acts.className = 'deck-actions';
   const btn = (t, f, c) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn' + (c || ''); b.textContent = t; b.onclick = f; acts.append(b); };
@@ -4160,7 +4186,8 @@ function renderEditNote() {
     currentDeck = { ...deckEdit.base }; commander = deckEdit.cmdr0; refreshBuilder();
   });
   if (!n && deckEdit.prev) btn('Send again', () => { deckEdit.base = deckEdit.prev.base; deckEdit.cmdr0 = deckEdit.prev.cmdr0; sendDeckEdit(); });
-  btn('Back to My decks', () => setMode('decks'));
+  if (n || deckEdit.prev) btn('Copy for Claude', copyForClaude);
+  btn('Back to My decks', () => { renderDeck(CURRENT_DECK); setMode('decks'); });
   box.append(acts);
 }
 
@@ -4322,6 +4349,18 @@ async function openSharedDeck() {
   history.replaceState(null, '', location.pathname + location.search);   // clean address bar; the deck stays loaded
 }
 window.addEventListener('hashchange', openSharedDeck);
+// the page was refreshed while you were editing a deck: open it again with your changes
+(() => {
+  let sheet = null;
+  try { sheet = localStorage.getItem('deckEditing'); } catch (e) {}
+  const deck = sheet && !location.hash && DECKS.find(d => d.sheet === sheet);
+  if (!deck) return;
+  setTimeout(() => {            // once the rest of the page has loaded
+    setMode('decks');
+    el('deckPicker').value = DECKS.indexOf(deck);
+    startDeckEdit(deck);
+  }, 0);
+})();
 openSharedDeck();
 
 /* ---- phone app: works offline once it has been opened online ---- */
