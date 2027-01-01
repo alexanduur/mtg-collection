@@ -1349,6 +1349,12 @@ PAGE = r"""<!DOCTYPE html>
   }
   input[type=search] { flex: 1 1 15rem; min-width: 11rem; }
   input[type=search]::placeholder, input[type=text]::placeholder { color: var(--text-dim); }
+  /* an x at the right end of every search box once it has text; tapping it clears the box (script: clearZone) */
+  input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+  input[type=search]:not(:placeholder-shown) {
+    padding-right: 2.6rem; background-repeat: no-repeat; background-position: right .8rem center; background-size: 1rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='%23e8e4d8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  }
   :focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
 
   .pips { display: flex; gap: .3rem; }
@@ -2601,6 +2607,21 @@ new IntersectionObserver(entries => {
 }, { rootMargin: '600px' }).observe(el('sentinel'));
 
 let t;
+// the x in a search box: a tap on its right end clears the text and keeps the box ready to type in
+const clearZone = e => {
+  const i = e.target;
+  return i && i.matches && i.matches('input[type=search]') && i.value && e.clientX > i.getBoundingClientRect().right - 42 ? i : null;
+};
+document.addEventListener('click', e => {
+  const i = clearZone(e);
+  if (!i) return;
+  i.value = ''; i.style.cursor = '';
+  i.dispatchEvent(new Event('input', { bubbles: true }));
+  i.focus();
+});
+document.addEventListener('mousemove', e => {
+  if (e.target.matches && e.target.matches('input[type=search]')) e.target.style.cursor = clearZone(e) ? 'pointer' : '';
+});
 el('q').oninput = e => { state.q = e.target.value; clearTimeout(t); t = setTimeout(apply, 140); };
 ['ctype','rarity','format','set','phys','sort'].forEach(id => el(id).onchange = e => { state[id] = e.target.value; apply(); });
 el('reset').onclick = () => {
