@@ -3598,7 +3598,7 @@ function initBuilder() {
     b.onclick = () => {
       bstate.colors.has(name) ? bstate.colors.delete(name) : bstate.colors.add(name);
       b.setAttribute('aria-pressed', bstate.colors.has(name));
-      bapply();
+      if (deckTab) setDeckTab(false); else bapply();
     };
     bpipWrap.appendChild(b);
   });
@@ -3613,11 +3613,13 @@ function initBuilder() {
   el('bcmdrBtn').onclick = () => { pickingCmdr = !pickingCmdr || !commander; refreshBuilder(); };
 
   let bt;
-  el('bq').oninput = e => { bstate.q = e.target.value; clearTimeout(bt); bt = setTimeout(bapply, 140); };
+  // results show under "Add cards", so searching or filtering from the deck grid goes there
+  const toResults = () => { if (deckTab) setDeckTab(false); else bapply(); };
+  el('bq').oninput = e => { bstate.q = e.target.value; clearTimeout(bt); bt = setTimeout(() => bstate.q.trim() ? toResults() : bapply(), 140); };
   typeOptions(el('btype'));
-  el('btype').onchange = e => { bstate.btype = e.target.value; bapply(); };
+  el('btype').onchange = e => { bstate.btype = e.target.value; toResults(); };
   fillSelect(el('brarity'), [...new Set(BCARDS.map(c => c.r))].filter(Boolean).sort(byRarity));
-  el('brarity').onchange = e => { bstate.brarity = e.target.value; bapply(); };
+  el('brarity').onchange = e => { bstate.brarity = e.target.value; toResults(); };
   el('breset').onclick = () => {
     bstate.q = ''; bstate.colors.clear(); bstate.btype = ''; bstate.brarity = '';
     el('bq').value = ''; el('btype').value = ''; el('brarity').value = '';
@@ -3735,6 +3737,21 @@ function bapply() {
   });
   el('bgrid').innerHTML = ''; bdrawn = 0;
   bdraw();
+  if (!bview.length) {       // say why nothing shows: a filter left on, the commander picker, or the deck's rules
+    const on = [...bstate.colors, bstate.btype, bstate.brarity].filter(Boolean);
+    const all = terms.length ? CARDS.filter(c => matches(c, terms)) : [];
+    const d = document.createElement('div'); d.className = 'empty-deck'; d.style.gridColumn = '1 / -1';
+    d.textContent = pickingCmdr ? 'No commanders match. You\u2019re picking a commander right now, so other cards are hidden.'
+      : on.length ? `Nothing matches with these filters on: ${on.join(', ')}.`
+      : all.length ? 'You own matching cards, but this deck can\u2019t use them (wrong colours or not legal in this format).'
+      : 'None of your cards match that search.';
+    if (on.length) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'link-btn'; b.textContent = 'Turn the filters off';
+      b.onclick = () => { const q = el('bq').value; el('breset').onclick(); el('bq').value = bstate.q = q; bapply(); };
+      d.append(' ', b);
+    }
+    el('bgrid').append(d);
+  }
 }
 
 // which built decks (Jodah, Najeela, Arahbo...) hold a card, and how many of your copies are still free
