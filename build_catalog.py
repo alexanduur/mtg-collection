@@ -2466,11 +2466,13 @@ fillSelect(el('phys'),   [...SECTION_ORDER, 'Other', 'Lands', 'Colorless']);
    - "quoted phrases" match exactly
    - field prefixes: t:aura (type line), o:flying (rules text), n:yuna (name)
    - a leading minus excludes: -creature                                              */
+// iPhones type curly quotes; card names and rules text use straight ones
+const straight = x => String(x || '').replace(/[\u2018\u2019\u02BC]/g, "'").replace(/[\u201C\u201D]/g, '"');
 function parseQuery(raw) {
   const terms = [];
   // plain-word mana: "add green" finds Add {G}, "add any" finds "add one mana of any color", "tap for mana" finds {T}: Add
   const SYM = { white: 'w', blue: 'u', black: 'b', red: 'r', green: 'g', colorless: 'c', colourless: 'c' };
-  raw = String(raw || '')
+  raw = straight(raw)
     .replace(/(?<!")\badd\s+(white|blue|black|red|green|colorless|colourless)\b/gi, (m, c) => `"add {${SYM[c.toLowerCase()]}}"`)
     .replace(/(?<!")\badd\s+\{([wubrgc])\}/gi, (m, c) => `"add {${c.toLowerCase()}}"`)
     .replace(/(?<!")\badd\s+any\b/gi, '"add one mana of any"')
@@ -4230,7 +4232,7 @@ function renderPrices() {
 /* ============================== do I own this? ============================== */
 let checkBuilt = false, CARD_INDEX = null;
 const REPO = (() => { const m = SITE_URL.match(/^https:\/\/([^.]+)\.github\.io\/([^/]+)/); return m ? m[1] + '/' + m[2] : ''; })();
-const lc = x => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const lc = x => straight(x).toLowerCase().replace(/\s+/g, ' ').trim();
 const frontLc = x => lc(String(x || '').split(' // ')[0]);
 function initCheck() {
   checkBuilt = true;
@@ -5076,7 +5078,7 @@ function initPutaway() {
     groupBlock(src, list, '|s', toLine, { into: sortWrap, mode: 'pile' }));
   const extra = document.createElement('div'); body.insertBefore(extra, sortWrap);
   find.oninput = () => {
-    const q = find.value.trim().toLowerCase();
+    const q = straight(find.value).trim().toLowerCase();
     sortWrap.querySelectorAll('.card').forEach(f => { f.hidden = !!q && !f.dataset.name.includes(q); });
     let shown = 0;
     sortWrap.querySelectorAll('.pa-grp').forEach(h => {
