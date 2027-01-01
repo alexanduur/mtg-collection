@@ -2001,6 +2001,7 @@ PAGE = r"""<!DOCTYPE html>
   <section id="view-builder" hidden>
     <div class="builder">
       <div>
+        <div class="pick-note" id="beditNote" hidden></div>
         <div class="btabs">
           <button type="button" id="tabAdd" class="active">Add cards</button>
           <button type="button" id="tabDeck">Deck grid <span id="tabDeckN"></span></button>
@@ -2037,6 +2038,7 @@ PAGE = r"""<!DOCTYPE html>
           <button class="btn" id="excelDeck" type="button">Export for Excel</button>
           <button class="btn danger" id="clearDeck" type="button">Clear</button>
         </div>
+        <p class="pr-sub" id="bsaveHint"></p>
         <div class="saved-list" id="savedList"></div>
       </div>
     </div>
@@ -2940,6 +2942,12 @@ function renderDeck(deck) {
     const bar = document.createElement('div'); bar.className = 'deck-actions';
     const addB = document.createElement('button'); addB.type = 'button'; addB.className = 'btn'; addB.textContent = '+ Add a card';
     addB.onclick = () => openCardPicker(deck, null);
+    if (deckKind(deck) !== 'precon') {
+      const eb = document.createElement('button'); eb.type = 'button'; eb.className = 'btn primary'; eb.textContent = 'Edit in Build a deck';
+      eb.title = 'Opens this deck in the builder; saving there updates this deck';
+      eb.onclick = () => startDeckEdit(deck);
+      bar.append(eb);
+    }
     bar.append(addB);
     body.append(bar);
   }
@@ -3583,11 +3591,14 @@ function initBuilder() {
   el('bbarDeck').onclick = () => { setDeckTab(true); window.scrollTo({ top: 0 }); };
   el('bbarSuggest').onclick = () => el('suggestBtn').click();
   el('blistWrap').ontoggle = () => renderDeckPanel();
-  el('saveDeck').onclick = saveCurrentDeck;
+  el('saveDeck').onclick = () => deckEdit ? sendDeckEdit() : saveCurrentDeck();
   el('exportDeck').onclick = exportCurrentDeck;
   el('shareDeck').onclick = shareCurrentDeck;
   el('excelDeck').onclick = exportForExcel;
-  el('clearDeck').onclick = () => { if (confirm('Clear the current deck list?')) { currentDeck = {}; refreshBuilder(); } };
+  el('clearDeck').onclick = () => {
+    if (deckEdit) { stopDeckEdit(); return; }
+    if (confirm('Clear the current deck list?')) { currentDeck = {}; refreshBuilder(); }
+  };
 
   refreshBuilder();
   renderSavedList();
@@ -3878,6 +3889,7 @@ function renderSuggest() {
 }
 
 function renderDeckPanel() {
+  renderEditNote();
   const list = el('bdecklist');
   el('blistSum').textContent = `Card list (${Object.keys(currentDeck).filter(n => !isBasic(n)).length}) \u2014 ${el('blistWrap').open ? 'hide' : 'show'}`;
   const names = Object.keys(currentDeck).filter(n => !isBasic(n));
@@ -3959,6 +3971,126 @@ function renderDeckPanel() {
   });
 }
 
+/* ---- editing a My decks deck here: "Edit in Build a deck" loads it, Save sends the changes to its tab ---- */
+let deckEdit = null;       // { sheet, site, base, cmdr0, prev }: base = the deck as last saved, prev = base before the last send
+const draftKey = sheet => 'deckDraft:' + sheet;
+const deckSig = (cards, cmdr) => JSON.stringify([cmdr || '', Object.entries(cards).filter(e => e[1] > 0).sort((a, b) => a[0] < b[0] ? -1 : 1)]);
+function loadDraft(sheet) { try { return JSON.parse(localStorage.getItem(draftKey(sheet)) || 'null'); } catch (e) { return null; } }
+function startDeckEdit(deck) {
+  setMode('builder');
+  // a deck you were making here and hadn't saved is kept under Saved decks
+  if (!deckEdit && (commander || Object.keys(currentDeck).length)) {
+    const same = Object.values(savedDecks).some(d => d && d.cards && deckSig(d.cards, d.cmdr) === deckSig(currentDeck, deckFmt === 'cmd' ? commander : ''));
+    if (!same) {
+      const t0 = (el('deckTitle').value || '').trim() || 'Untitled deck';
+      let t = t0; for (let k = 2; savedDecks[t]; k++) t = `${t0} (${k})`;
+      savedDecks[t] = { fmt: deckFmt, cmdr: deckFmt === 'cmd' ? commander : '', cards: { ...currentDeck } };
+      saveStore(); renderSavedList();
+    }
+  }
+  const info = deck.info || {};
+  const cmdNames = String(info['Commander(s)'] || '').replace(/\s*\([^)]*\)/g, '').split('/').map(x => x.trim().toLowerCase()).filter(Boolean);
+  const comp = String(info.Companion || '').split(/\s+\(|\s+[\u2014\u2013-]\s+/)[0].trim().toLowerCase();
+  const nameOf = n => BYNAME.has(n) || isBasic(n) ? n : (BCARDS.find(c => frontLc(c.n) === frontLc(n)) || { n }).n;
+  const base = {}; let cmdr = '';
+  deck.main.forEach(c => {
+    if (comp && frontLc(c.n) === comp) return;
+    const n = nameOf(c.n);
+    if (!cmdr && (cmdNames.includes(String(c.n).toLowerCase()) || cmdNames.includes(frontLc(c.n)))) { cmdr = n; return; }
+    base[n] = (base[n] || 0) + c.q;
+  });
+  const site = deckSig(base, cmdr), d = loadDraft(deck.sheet);
+  deckEdit = { sheet: deck.sheet, site, base: { ...base }, cmdr0: cmdr, prev: null };
+  let cards = { ...base }, lead = cmdr;
+  if (d && d.cards) {
+    const unsent = deckSig(d.cards, d.cmdr) !== deckSig(d.base, d.cmdr0);
+    if (d.site === site) { deckEdit.base = d.base; deckEdit.cmdr0 = d.cmdr0; deckEdit.prev = d.prev || null; }
+    if (d.site === site || unsent) { cards = { ...d.cards }; lead = d.cmdr; }
+  }
+  // swaps already waiting on the deck page come along
+  const ed = editsFor(deck);
+  Object.entries(ed.out).forEach(([n, q]) => { const k = nameOf(n); if (cards[k]) { cards[k] -= q; if (cards[k] <= 0) delete cards[k]; } });
+  ed.add.forEach(a => { if (!cards[a.n]) cards[a.n] = 1; });
+  ed.out = {}; ed.add = [];
+  currentDeck = cards; commander = lead;
+  deckFmt = cmdNames.length ? 'cmd' : /modern/i.test(deck.sheet) ? 'mod' : /standard/i.test(deck.sheet) ? 'std' : '';
+  el('bfmt').value = deckFmt; el('bcmdrBtn').hidden = deckFmt !== 'cmd';
+  pickingCmdr = false;
+  el('deckTitle').value = deck.sheet;
+  el('bsharedNote').hidden = true;
+  setDeckTab(true);
+  renderDeck(deck);
+  window.scrollTo({ top: 0 });
+}
+function stopDeckEdit() {
+  if (!deckEdit) return;
+  const n = editChanges().length;
+  if (n && !confirm(`Stop editing ${deckEdit.sheet}? Your unsaved changes stay on this device, so you can pick them up again from My decks.`)) return;
+  deckEdit = null; currentDeck = {}; commander = '';
+  pickingCmdr = false; el('deckTitle').value = 'Untitled deck';
+  refreshBuilder();
+  setMode('decks');
+}
+// [[sign, qty, name], ...] between the deck as last saved and the builder
+function editChanges() {
+  if (!deckEdit) return [];
+  const sum = (cards, cmdr) => { const m = { ...cards }; if (cmdr) m[cmdr] = (m[cmdr] || 0) + 1; return m; };
+  const a = sum(deckEdit.base, deckEdit.cmdr0), b = sum(currentDeck, deckFmt === 'cmd' ? commander : '');
+  const out = [];
+  Object.keys(a).forEach(n => { const k = a[n] - (b[n] || 0); if (k > 0) out.push(['-', k, n]); });
+  Object.keys(b).forEach(n => { const k = b[n] - (a[n] || 0); if (k > 0) out.push(['+', k, n]); });
+  return out;
+}
+// which of your copies goes in: a loose one first, then one from a precon, then one shared with another built deck
+function bestCopy(name, sheet) {
+  const deck = DECKS.find(d => d.sheet === sheet), cur = deck && deck.main.find(c => frontLc(c.n) === frontLc(name));
+  if (cur && cur.s && cur.cn) return { s: String(cur.s).split(',')[0].trim(), cn: String(cur.cn).split(',')[0].trim() };
+  const rank = p => { const w = copySource(name, p.s, p.cn, sheet); return /^another deck/.test(w) ? 2 : / precon$/.test(w) ? 1 : 0; };
+  return ownedPrintings(name).map((p, i) => ({ p, k: rank(p), i })).sort((x, y) => x.k - y.k || x.i - y.i).map(x => x.p)[0] || null;
+}
+function sendDeckEdit() {
+  const ch = editChanges();
+  if (!ch.length) { alert('Nothing has changed yet.'); return; }
+  const lead = deckFmt === 'cmd' ? commander : '';
+  const lines = ch.map(([sg, q, n]) => {
+    if (sg === '-') return `- out: ${q} ${n}`;
+    const p = isBasic(n) ? null : bestCopy(n, deckEdit.sheet);
+    return `- in: ${q} ${n}${p ? ` [${p.s} ${p.cn}]` : ''}`;
+  });
+  if (lead && lead !== deckEdit.cmdr0) lines.push(`- commander: ${lead}`);
+  const body = `Changes to ${deckEdit.sheet}:\n\n${lines.join('\n')}\n`;
+  const url = `https://github.com/${REPO}/issues/new?title=${encodeURIComponent('Deck edit: ' + deckEdit.sheet)}&body=${encodeURIComponent(body)}`;
+  if (url.length > 7800) { alert('That\u2019s too many changes for one save. Undo some, save, then make the rest.'); return; }
+  window.open(url, '_blank');
+  deckEdit.prev = { base: deckEdit.base, cmdr0: deckEdit.cmdr0 };
+  deckEdit.base = { ...currentDeck }; deckEdit.cmdr0 = lead;
+  renderEditNote();
+}
+function renderEditNote() {
+  const box = el('beditNote'), on = !!deckEdit;
+  box.hidden = !on;
+  el('saveDeck').textContent = on ? 'Save to My decks' : 'Save';
+  el('clearDeck').textContent = on ? 'Stop editing' : 'Clear';
+  el('bsaveHint').textContent = on ? '' : 'Save keeps this deck in this browser only. It isn\u2019t added to My decks.';
+  if (!on) return;
+  try { localStorage.setItem(draftKey(deckEdit.sheet), JSON.stringify({ site: deckEdit.site, base: deckEdit.base, cmdr0: deckEdit.cmdr0, prev: deckEdit.prev, cards: currentDeck, cmdr: commander })); } catch (e) {}
+  const ch = editChanges(), n = ch.reduce((t, c) => t + c[1], 0);
+  box.innerHTML = `<div>Editing <b>${esc(deckEdit.sheet)}</b>${n ? ` \u00b7 ${n} unsaved change${n === 1 ? '' : 's'}` : ''}</div>
+    <div class="pr-sub">${n ? 'Save opens GitHub with your changes filled in. Tap Create there and the deck updates in a few minutes.'
+      : deckEdit.prev ? 'Sent to GitHub. Once you tap Create there, My decks updates in a few minutes. If you didn\u2019t tap it, use Send again.'
+      : 'Tap Add cards to put cards in. In the deck grid, tap a card to change it.'}</div>`;
+  const acts = document.createElement('div'); acts.className = 'deck-actions';
+  const btn = (t, f, c) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn' + (c || ''); b.textContent = t; b.onclick = f; acts.append(b); };
+  if (n) btn('Save to My decks', sendDeckEdit, ' primary');
+  if (n) btn('Undo changes', () => {
+    if (!confirm('Throw away your unsaved changes?')) return;
+    currentDeck = { ...deckEdit.base }; commander = deckEdit.cmdr0; refreshBuilder();
+  });
+  if (!n && deckEdit.prev) btn('Send again', () => { deckEdit.base = deckEdit.prev.base; deckEdit.cmdr0 = deckEdit.prev.cmdr0; sendDeckEdit(); });
+  btn('Back to My decks', () => setMode('decks'));
+  box.append(acts);
+}
+
 function saveCurrentDeck() {
   const title = (el('deckTitle').value || 'Untitled deck').trim() || 'Untitled deck';
   if (!Object.keys(currentDeck).length && !commander) { alert('Add some cards first.'); return; }
@@ -3968,6 +4100,7 @@ function saveCurrentDeck() {
 }
 
 function loadSavedDeck(title) {
+  deckEdit = null;
   const d = savedDecks[title] || {};
   const isNew = d && typeof d.cards === 'object';
   currentDeck = { ...(isNew ? d.cards : d) };
@@ -4099,6 +4232,7 @@ async function openSharedDeck() {
   let d;
   try { d = await unpackDeck(m[1]); } catch (e) { alert("That deck link looks broken or incomplete."); return; }
   setMode('builder');
+  deckEdit = null;
   currentDeck = {};
   Object.entries(d.d || {}).forEach(([n, q]) => { const k = parseInt(q, 10); if (n && k > 0) currentDeck[n] = k; });
   deckFmt = ['cmd', 'std', 'mod'].includes(d.f) ? d.f : '';

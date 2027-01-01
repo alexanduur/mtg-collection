@@ -5,8 +5,9 @@ to that deck's sheet in mtg_collection.xlsx.
 
 Lines it reads (everything else in the issue is ignored):
     - out: Card Name
-    - in: Card Name [SET NUM]
+    - in: Card Name [SET NUM]   ("out" and "in" can start with a number, e.g. "- in: 4 Plains"; basic lands need no set)
     - built: yes | no   (yes = physically put together from owned cards; no = taken apart / list only)
+    - commander: Card Name   (sets the Deck Info "Commander(s)" line; the card itself comes in with an "in" line)
     - companion: Card Name [SET NUM]   (sets the Deck Info "Companion" line; takes the card out of the 100 if it's there)
 Only decks laid out as a flat list (Qty | Card | Set | Collector # | ... | Deck Info) can be edited.
 Edits change the main deck; a sideboard (rows under a "SIDEBOARD" row in column A) is kept as it is.
@@ -21,8 +22,9 @@ import sys
 import openpyxl
 
 XLSX = "mtg_collection.xlsx"
-LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in|companion|built)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
+LINE = re.compile(r"^\s*[-*]\s+(?P<op>out|in|companion|commander|built)\s*:\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)"
                   r"(?:\s+\[(?P<set>[A-Za-z0-9]{2,6})\s+(?P<num>[^\]]+)\])?\s*$", re.I)
+BASICS = {"plains": "Plains", "island": "Island", "swamp": "Swamp", "mountain": "Mountain", "forest": "Forest", "wastes": ""}
 CARD_COLS = 10          # A-J: Qty, Card, Set, Collector #, Color, Mana, Rarity, Type, Legality, Pulled from
 
 
@@ -121,11 +123,16 @@ def main():
 
     done, problems = [], []
     companion = None
+    commander = None
     built = None
     for op in ops:
         if op["op"] == "built":
             built = op["name"].strip().lower().startswith("y")
             done.append("built" if built else "taken apart")
+            continue
+        if op["op"] == "commander":
+            commander = op["name"]
+            done.append(f"commander: {op['name']}")
             continue
         if op["op"] == "companion":
             # a companion lives outside the 100
@@ -147,8 +154,19 @@ def main():
             if left == op["qty"]:
                 problems.append(f"{op['name']} wasn't in the deck")
             else:
-                done.append(f"− {op['name']}")
+                gone = op["qty"] - left
+                done.append(f"− {str(gone) + ' ' if gone > 1 else ''}{op['name']}")
             rows = [v for v in rows if (v[0] or 0) > 0]
+        elif norm(op["name"]) in BASICS and not op["set"]:
+            # basic lands aren't tracked in the collection, so add as many as asked
+            existing = next((v for v in rows if norm(v[1]) == norm(op["name"])), None)
+            if existing:
+                existing[0] = int(existing[0] or 0) + op["qty"]
+            else:
+                sub = BASICS[norm(op["name"])]
+                rows.append([op["qty"], op["name"], None, None, "Colorless", "\u2014", "C",
+                             "Basic Land" + (f" \u2014 {sub}" if sub else ""), "Standard", "Basic lands (not tracked)"])
+            done.append(f"+ {str(op['qty']) + ' ' if op['qty'] > 1 else ''}{op['name']}")
         else:
             match = None
             for r in coll_rows:
@@ -172,6 +190,15 @@ def main():
                 rows.append([op["qty"], match[cix["Card"]], set_, num, match[cix["Color"]], match[cix["Mana"]],
                              match[cix["Rarity"]], match[cix["Type"]], match[cix["Legality"]], pulled])
             done.append(f"+ {match[cix['Card']]} ({set_} {num})")
+
+    if commander:
+        lead = next((v for v in rows if norm(v[1]) == norm(commander)), None)
+        if lead is None:
+            problems.append(f"{commander} isn't in the deck, so it can't be the commander")
+            done = [d for d in done if not d.startswith("commander: ")]
+            commander = None
+        else:
+            rows = [lead] + [v for v in rows if v is not lead]
 
     if not done:
         print("Nothing changed: " + "; ".join(problems) + ".")
@@ -201,6 +228,13 @@ def main():
             row = (max(info_rows) + 1) if info_rows else 2
             ws.cell(row, 11).value = "Companion"
         ws.cell(row, 12).value = label
+    if commander:
+        info_rows = [r for r in range(2, ws.max_row + 2) if ws.cell(r, 11).value]
+        row = next((r for r in info_rows if str(ws.cell(r, 11).value).strip().lower() == "commander(s)"), None)
+        if row is None:
+            row = (max(info_rows) + 1) if info_rows else 2
+            ws.cell(row, 11).value = "Commander(s)"
+        ws.cell(row, 12).value = commander
     # keep a "Total Cards" line in the Deck Info panel in step
     for r in range(2, ws.max_row + 1):
         if str(ws.cell(r, 11).value or "").strip().lower() == "total cards":
@@ -216,6 +250,7 @@ def main():
         same = [n for n in ins if n in outs]
         outs = [n for n in outs if n not in same]
         ins = [n for n in ins if n not in same]
+        short = lambda xs: ", ".join(xs) if len(xs) <= 12 else ", ".join(xs[:10]) + f" and {len(xs) - 10} more"
         if "built" in done and len(done) == 1:
             fh.write(f"{sheet}: physically put together (cards out of the binder and boxes)")
         elif "taken apart" in done and len(done) == 1:
@@ -225,11 +260,13 @@ def main():
         elif comp and not outs and not ins:
             fh.write(f"{sheet}: {comp[0]} is now the companion")
         elif outs and ins:
-            fh.write(f"{sheet}: swap {', '.join(outs)} for {', '.join(ins)}")
+            fh.write(f"{sheet}: swap {short(outs)} for {short(ins)}")
         elif ins:
-            fh.write(f"{sheet}: add {', '.join(ins)}")
+            fh.write(f"{sheet}: add {short(ins)}")
+        elif outs:
+            fh.write(f"{sheet}: remove {short(outs)}")
         else:
-            fh.write(f"{sheet}: remove {', '.join(outs)}")
+            fh.write(f"{sheet}: {commander} is now the commander")
     return 0
 
 

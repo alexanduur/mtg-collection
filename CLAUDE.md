@@ -59,6 +59,9 @@ A deck edit can also set the companion ("- companion: Name [SET NUM]"): edit_dec
 Deck Info "Companion" line and takes the card out of the 100. The deck page shows the companion
 beside the commander and has a "Rules you could use" panel (companions whose rule the deck meets or
 nearly meets, Partner / Background / Friends forever / Doctor's companion options from the collection).
+"Edit in Build a deck" (owner asked for it, Jan 1 2027) loads a deck tab into the builder; its Save sends one "Deck edit"
+issue with every change, so lines can carry a count ("- in: 4 Plains", basics need no set) and "- commander: Name".
+Unsaved changes stay in that browser (localStorage "deckDraft:<sheet>"). Precon tabs don't get the button.
 When reviewing a deck, also flag any rules the owner could be taking advantage of - he has asked for this.
 Only precons and decks whose Source starts "Built from owned cards" (Jodah, Najeela, Arahbo) physically
 exist; list-only tabs (e.g. Elves, Yuna Bant) don't hold any cards. The deck page's "I'm putting this deck
